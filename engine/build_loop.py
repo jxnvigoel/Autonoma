@@ -21,6 +21,7 @@ import sqlite3
 import logging
 import threading
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -47,7 +48,38 @@ DATA_PROJECTS_DIR = os.path.join(PROJECT_ROOT, "data", "projects")
 DEFAULT_DB_PATH = os.path.join(PROJECT_ROOT, "data", "office.db")
 SKILLS_DIR = os.path.join(PROJECT_ROOT, "skills")
 
+# Developer attempts per story (each: a developer run, then CI, then the Tech Lead's review when CI is green) and
+# QA rounds before the story escalates. Overridable in config/model_router.json "build_max_rounds". On Groq's free
+# tier one attempt can use the whole developer token cap (80,000), so each extra attempt is expensive.
 MAX_ROUNDS = 3
+# Smallest token cap one agent run gets, whatever the hiring estimate said. Caps come from the PM's estimate,
+# made before any code existed; a cap below the cost of one model round (about 4,000 tokens for a developer)
+# ended every run at round 1 with nothing written. Overridable in config/model_router.json "agent_run_token_floor".
+RUN_TOKEN_FLOOR = {"dev": 80_000, "default": 30_000}
+DEV_ROLES_FOR_FLOOR = {"backend", "frontend", "fullstack", "engineer", "devops"}
+
+
+def build_round_limit() -> int:
+    try:
+        from llm_client import load_router
+    except ImportError:
+        from engine.llm_client import load_router
+    try:
+        return max(1, int(load_router().get("build_max_rounds", MAX_ROUNDS)))
+    except Exception:
+        return MAX_ROUNDS
+
+
+def run_token_floor(role: str) -> int:
+    try:
+        from llm_client import load_router
+    except ImportError:
+        from engine.llm_client import load_router
+    try:
+        cfg = {**RUN_TOKEN_FLOOR, **(load_router().get("agent_run_token_floor") or {})}
+    except Exception:
+        cfg = dict(RUN_TOKEN_FLOOR)
+    return int(cfg["dev"] if (role or "").lower() in DEV_ROLES_FOR_FLOOR else cfg["default"])
 DONE_STATUSES = {"done", "done_perf_not_run"}
 TERMINAL_STATUSES = DONE_STATUSES | {"escalated", "blocked"}
 CONTRACT_FILES = ("docs/openapi.yaml", "docs/schema.md", "docs/adr/")
@@ -90,9 +122,27 @@ def init_test_runs_db(db_path: str) -> None:
         conn.close()
 
 
+GENERATED_FILES = ("src/schema.sql",)
+
+
+def _without_generated_files(diff: str) -> str:
+    """Drops files the engine generated from approved documents (src/schema.sql is docs/schema.md's SQL) from a
+    diff a reviewer reads: they are not the developer's work and cost thousands of tokens per review."""
+    parts = re.split(r"(?m)^(?=diff --git )", diff or "")
+    kept, dropped = [], []
+    for part in parts:
+        m = re.match(r"diff --git a/(\S+) ", part)
+        if m and m.group(1) in GENERATED_FILES:
+            dropped.append(m.group(1))
+        else:
+            kept.append(part)
+    note = (f"(not shown: {', '.join(dropped)}, generated from the approved docs/schema.md)\n" if dropped else "")
+    return note + "".join(kept)
+
+
 class BuildLoop:
     def __init__(self, session_id: str, projects_dir: Optional[str] = None, db_path: Optional[str] = None,
-                 parallelism: Optional[int] = None, max_rounds: int = MAX_ROUNDS):
+                 parallelism: Optional[int] = None, max_rounds: Optional[int] = None):
         db_path = db_path or DEFAULT_DB_PATH
         projects_dir = projects_dir or DATA_PROJECTS_DIR
         self.session_id = session_id
@@ -107,7 +157,7 @@ class BuildLoop:
             parallelism = (int(default_llm_client.router.get("build_parallelism_cloud", 2))
                            if default_llm_client.cloud_allowed(session_id) else 1)
         self.parallelism = max(1, parallelism)
-        self.max_rounds = max_rounds
+        self.max_rounds = max_rounds or build_round_limit()
         self.pdir = os.path.join(projects_dir, session_id)
         self.docs_dir = os.path.join(self.pdir, "docs")
         self.state_path = os.path.join(self.pdir, "build_state.json")
@@ -211,6 +261,7 @@ class BuildLoop:
         if not self.allow.get("approved"):
             raise RuntimeError("command allowlist is not approved (Handbook 23.4.1); approve it before building")
         self.repo = workspace.ensure_repo(self.session_id, self.projects_dir)
+        restarted, skeleton_sid = self.ensure_scaffold(backlog["stories"])
         qa_log = self._load_json(os.path.join(self.pdir, "qa_log.json"), [])
         self.items = index_project(self.docs_dir, qa_log, backlog)
         try:
@@ -230,11 +281,28 @@ class BuildLoop:
 
         existing = self._load_json(self.state_path, {})
         stories = existing.get("stories", {})
+        for sid in restarted:  # its old branch was set aside: the story starts again on the generated base
+            if sid in stories and stories[sid].get("status") not in DONE_STATUSES:
+                stories[sid].update({"status": "todo", "stage": "todo", "rounds": 0, "qa_rounds": 0,
+                                     "escalation": None, "blocked_reason": None, "resume_from": "build"})
+                stories[sid].setdefault("history", []).append(
+                    {"kind": "restarted", "reason": "the engine generated the walking skeleton", "at": _now()})
         for st in backlog["stories"]:
             if st["id"] not in stories:
                 stories[st["id"]] = {"id": st["id"], "status": "todo", "stage": "todo", "rounds": 0,
                                      "qa_rounds": 0, "history": []}
             stories[st["id"]]["story"] = st
+        if skeleton_sid and skeleton_sid in stories:
+            stories[skeleton_sid]["engine_base"] = True
+        # Pressing Resume build is the person's decision to try again: stories escalated inside the team
+        # (to the Tech Lead or the Architect) and the stories only blocked behind them start over. A story
+        # escalated to the client waits for the client's answer.
+        for s in stories.values():
+            esc = s.get("escalation") or {}
+            if (s["status"] == "escalated" and esc.get("to") != "client") \
+                    or (s["status"] == "blocked" and str(s.get("blocked_reason", "")).startswith("dependencies not done")):
+                s.update({"status": "todo", "stage": "todo", "rounds": 0, "qa_rounds": 0,
+                          "requeued_from": s["status"], "escalation": None, "blocked_reason": None})
         # Resume after a crash or pause: unfinished stories restart; merged ones resume at Alpha.
         for s in stories.values():
             if s["status"] in TERMINAL_STATUSES or s["status"] == "todo":
@@ -244,6 +312,83 @@ class BuildLoop:
         self.state = {**existing, "session_id": self.session_id, "stories": stories,
                       "status": existing.get("status", "idle"), "parallelism": self.parallelism}
         self.save_state()
+
+    SCAFFOLD_MESSAGE = "walking skeleton generated by the engine (no model calls)"
+
+    def ensure_scaffold(self, stories: List[Dict[str, Any]]) -> Tuple[List[str], Optional[str]]:
+        """
+        Python stack: the engine writes the walking skeleton (no model calls) on the walking-skeleton story's branch
+        the first time the build starts. That story then goes to CI and the Tech Lead without a developer run, and
+        is merged, tested by QA and judged like any other. Story branches made before the base are set aside
+        (renamed archive/...) so those stories start again. Returns (ids of restarted stories, skeleton story id).
+        """
+        if self.allow.get("stack", "python") != "python":
+            return [], None
+        skeleton = next((st for st in stories if str(st.get("title", "")).lower().startswith("walking skeleton")), None)
+        if not skeleton:
+            return [], None
+        _, done = workspace.git(["log", "--all", "--format=%h", f"--grep={self.SCAFFOLD_MESSAGE}"], self.repo,
+                                check=False)
+        if done.strip() or os.path.isdir(os.path.join(self.repo, "src")):
+            return [], None
+        try:
+            import scaffold
+        except ImportError:
+            from engine import scaffold
+        try:
+            with open(os.path.join(self.repo, "docs", "schema.md"), "r", encoding="utf-8") as f:
+                schema_text = f.read()
+        except OSError:
+            return [], None
+        if not scaffold.extract_schema_ddl(schema_text):
+            return [], None
+
+        restarted = []
+        _, heads = workspace.git(["for-each-ref", "--format=%(refname:short)", "refs/heads/story", "refs/heads/fix"],
+                                 self.repo, check=False)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for branch in [b for b in heads.split() if b]:
+            code, _ = workspace.git(["merge-base", "--is-ancestor", branch, "main"], self.repo, check=False)
+            if code == 0:
+                continue  # already merged: nothing to set aside
+            workspace.remove_worktree(self.repo, os.path.join(self.repo, ".virtualoffice", "wt",
+                                                             workspace.branch_dir_name(branch)))
+            workspace.git(["branch", "-m", branch, f"archive/{branch}-{stamp}"], self.repo, check=False)
+            restarted.append(branch.split("/", 1)[1].split("-r")[0])
+
+        sid = skeleton["id"]
+        branch = f"story/{sid}"
+        wt = workspace.create_worktree(self.repo, branch, base="main")
+        intake = self._load_json(os.path.join(self.pdir, "intake.json"), {})
+        written = scaffold.write_python_scaffold(wt, intake.get("project_name", ""), schema_text)
+        if not written:
+            return restarted, None
+        sha = workspace.commit_all(wt, f"chore({sid}): {self.SCAFFOLD_MESSAGE}", expected_branch=branch)
+        self.emit("scaffold.generated", actor="system", task_id=sid, data={"files": written, "commit": sha})
+        if sid not in restarted:
+            restarted.append(sid)
+        return restarted, sid
+
+    def preload_paths(self, wt: str, limit_chars: int = 9000) -> List[str]:
+        """The app's own files to show the developer from the first round: no rounds spent listing and reading."""
+        candidates = []
+        for top in ("src", "tests"):
+            for dirpath, dirnames, filenames in os.walk(os.path.join(wt, top)):
+                dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+                for fn in filenames:
+                    if fn.endswith((".py", ".html", ".js", ".css")):
+                        full = os.path.join(dirpath, fn)
+                        candidates.append((os.path.relpath(full, wt).replace(os.sep, "/"), os.path.getsize(full)))
+        # The server (where endpoints go) first, then small files; generated helpers the story rarely needs last.
+        rarely = ("src/seed.py", "src/backup.py", "src/restore.py", "src/static/styles.css")
+        candidates.sort(key=lambda c: (c[0] != "src/server.py", c[0] in rarely, c[0].startswith("tests/"), c[1]))
+        out, used = [], 0
+        for rel, size in candidates:
+            if size == 0 or used + size > limit_chars:
+                continue
+            out.append(rel)
+            used += size
+        return out
 
     def agent_for(self, role: str, preferred: Optional[str] = None) -> Dict[str, Any]:
         if preferred and preferred.startswith(f"{self.session_id}_"):
@@ -272,7 +417,7 @@ class BuildLoop:
     def runner(self, sid: str, agent: Dict[str, Any], role: str, sandbox: Sandbox, branch: Optional[str]) -> AgentRunner:
         def _emit(type_: str, data: Optional[Dict[str, Any]] = None) -> None:
             self.emit(type_, actor=agent["agent_id"], task_id=sid, data=data)
-        cap = int(agent.get("token_cap") or 120_000)
+        cap = max(int(agent.get("token_cap") or 120_000), run_token_floor(role))
         return AgentRunner(self.session_id, agent["agent_id"], role, sandbox, branch=branch,
                            token_cap=min(cap, 400_000), emit=_emit)
 
@@ -459,6 +604,13 @@ class BuildLoop:
             "Do not edit docs/openapi.yaml, docs/schema.md or docs/adr/ (contract changes need an Architect ADR).",
             "Run run_tests before you finish. Finish with a final envelope whose handoff_note lists the ACs covered.",
         ]
+        if os.path.exists(os.path.join(self.repo or "", "src", "schema.sql")) or \
+                self.story_state(story["id"]).get("engine_base"):
+            lines.insert(5, "A working base already exists (generated by the engine, tests green): src/server.py "
+                            "(register endpoints with @route, errors with problem()), src/db.py (connect()), "
+                            "src/migrate.py (applies src/schema.sql, the approved docs/schema.md: never copy tables "
+                            "by hand), src/static/ (index.html, app.js), tests/test_skeleton.py. Extend these files; "
+                            "do not rewrite or re-create them.")
         if feedback:
             lines += ["", "# FEEDBACK TO ADDRESS (from CI / Tech Lead / QA / Judge)", feedback]
         return "\n".join(lines)
@@ -471,12 +623,33 @@ class BuildLoop:
         context = self.story_context(story)
         last_feedback = feedback
         for round_no in range(1, self.max_rounds + 1):
+            sandbox = self.sandbox_for(wt, role, sid)
+            if round_no == 1 and purpose == "build" and self.story_state(sid).get("engine_base") \
+                    and workspace.changed_files(wt, base=base):
+                # The engine wrote this story's code: straight to CI and the Tech Lead, no developer run.
+                self.emit("task.handoff", actor="system", task_id=sid,
+                          data={"to": "ci", "commit": workspace.head_sha(wt), "run_status": "done", "rounds": 0,
+                                "note": self.SCAFFOLD_MESSAGE})
+                self._history(sid, {"kind": "engine_base", "round": round_no, "commit": workspace.head_sha(wt)})
+                ci = devops.run_ci(sandbox)
+                if self._ci_round(sid, round_no, ci):
+                    review = self._review_round(story, sid, wt, ci)
+                    if review.get("unavailable"):
+                        return {"approved": False, "escalate_to": "architect", "wt": wt, "branch": branch,
+                                "reason": "Tech Lead review could not be completed",
+                                "last_feedback": review.get("error", "")}
+                    if review["decision"] == "approve":
+                        return {"approved": True, "wt": wt, "branch": branch, "diff": workspace.diff_against(wt),
+                                "ci": ci, "review": review}
+                    last_feedback = self._review_feedback(review)
+                else:
+                    last_feedback = devops.ci_feedback(ci, wt)
+                continue
             rounds_total = self.story_state(sid).get("rounds", 0) + 1
             self.set_story(sid, stage="build", rounds=rounds_total)
-            sandbox = self.sandbox_for(wt, role, sid)
             run = self.runner(sid, dev, role, sandbox, branch).run(
                 self.dev_task_text(story, branch, purpose, last_feedback), context,
-                task_id=f"{sid}:{purpose}:dev{round_no}")
+                task_id=f"{sid}:{purpose}:dev{round_no}", preload=self.preload_paths(wt))
             sha = workspace.commit_all(wt, f"{'feat' if purpose == 'build' else 'fix'}({sid}): round {round_no}",
                                        expected_branch=branch)
             self.emit("task.handoff", actor=dev["agent_id"], task_id=sid,
@@ -488,35 +661,53 @@ class BuildLoop:
                 return {"approved": False, "escalate_to": "client", "wt": wt, "branch": branch,
                         "reason": "developer needs client input", "last_feedback": json.dumps(run.envelope["questions"])}
             if not workspace.changed_files(wt, base=base):
+                if "token cap" in (run.error or ""):
+                    # The same cap would stop every retry the same way: say so instead of "not approved".
+                    return {"approved": False, "escalate_to": "architect", "wt": wt, "branch": branch,
+                            "reason": f"the developer's token cap ran out before it wrote any code ({run.error}); "
+                                      f"raise agent_run_token_floor or the agent's cap, then Resume build",
+                            "last_feedback": run.error}
                 last_feedback = (f"No changes were committed on your branch. Your run ended with status "
                                  f"'{run.status}' ({run.error or 'no error'}). Write the code and tests with write_file.")
                 continue
 
             ci = devops.run_ci(sandbox)
-            for step in ci["steps"]:
-                if step["command_id"] == "test":
-                    self.record_test_run(sid, "unit", step)
-            self.emit("ci.completed", actor="ci", task_id=sid,
-                      data={"green": ci["green"], "reason": ci["reason"],
-                            "steps": [{k: s.get(k) for k in ("command_id", "exit_code", "tests_run", "failing_tests")} for s in ci["steps"]]})
-            self._history(sid, {"kind": "ci", "round": round_no, "green": ci["green"], "reason": ci["reason"]})
-            if not ci["green"]:
-                last_feedback = devops.ci_feedback(ci)
+            if not self._ci_round(sid, round_no, ci):
+                last_feedback = devops.ci_feedback(ci, wt)
                 continue  # red code is never reviewed; output goes back to the dev
 
-            self.set_story(sid, stage="review")
-            review = self.tech_lead_review(story, wt, ci)
+            review = self._review_round(story, sid, wt, ci)
             if review.get("unavailable"):
                 return {"approved": False, "escalate_to": "architect", "wt": wt, "branch": branch,
                         "reason": "Tech Lead review could not be completed", "last_feedback": review.get("error", "")}
             if review["decision"] == "approve":
                 return {"approved": True, "wt": wt, "branch": branch, "diff": workspace.diff_against(wt), "ci": ci,
                         "review": review}
-            last_feedback = "Tech Lead requested changes:\n" + "\n".join(
-                f"- {c['id']} [{c['severity']}] {c['file']}:{c['line']} ({c['rule']}): {c['issue']} -> fix: {c['fix']}"
-                for c in review["comments"] if c["severity"] in ("blocker", "major"))
+            last_feedback = self._review_feedback(review)
         return {"approved": False, "escalate_to": "architect", "wt": wt, "branch": branch,
                 "reason": f"not approved after {self.max_rounds} rounds", "last_feedback": last_feedback}
+
+    def _ci_round(self, sid: str, round_no: int, ci: Dict[str, Any]) -> bool:
+        """Records one CI run; True when it is green."""
+        for step in ci["steps"]:
+            if step["command_id"] == "test":
+                self.record_test_run(sid, "unit", step)
+        self.emit("ci.completed", actor="ci", task_id=sid,
+                  data={"green": ci["green"], "reason": ci["reason"],
+                        "steps": [{k: s.get(k) for k in ("command_id", "exit_code", "tests_run", "failing_tests")}
+                                  for s in ci["steps"]]})
+        self._history(sid, {"kind": "ci", "round": round_no, "green": ci["green"], "reason": ci["reason"]})
+        return bool(ci["green"])
+
+    def _review_round(self, story: Dict[str, Any], sid: str, wt: str, ci: Dict[str, Any]) -> Dict[str, Any]:
+        self.set_story(sid, stage="review")
+        return self.tech_lead_review(story, wt, ci)
+
+    @staticmethod
+    def _review_feedback(review: Dict[str, Any]) -> str:
+        return "Tech Lead requested changes:\n" + "\n".join(
+            f"- {c['id']} [{c['severity']}] {c['file']}:{c['line']} ({c['rule']}): {c['issue']} -> fix: {c['fix']}"
+            for c in review["comments"] if c["severity"] in ("blocker", "major"))
 
     def _history(self, sid: str, entry: Dict[str, Any]) -> None:
         with self._state_lock:
@@ -562,7 +753,7 @@ class BuildLoop:
         sid = story["id"]
         tl = self.agent_for("tech-lead", "tech-lead-1")
         sandbox = Sandbox(wt, "tech-lead", {}, log_dir=os.path.join(self.log_root, sid), write_scope=[])
-        diff = workspace.diff_against(wt, max_chars=24000)
+        diff = _without_generated_files(workspace.diff_against(wt, max_chars=60000))[:24000]
         task = "\n".join([
             f"Review story {sid}: {story.get('title', '')}. CI is GREEN (lint, types, tests passed).",
             "Check in order: correctness against each AC, contract and design (openapi.yaml, schema, ADRs), security "

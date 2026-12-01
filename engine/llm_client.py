@@ -533,6 +533,21 @@ class LLMClient:
             judge["weaker_than_author"] = True
         return judge
 
+    def request_token_limit(self, role: str, session_id: Optional[str] = None) -> Optional[int]:
+        """
+        The largest single request (prompt plus answer) the role's model accepts, or None when there is no such
+        limit. Groq's free plan refuses a request above the model's tokens-per-minute limit (HTTP 413, about 8,000
+        tokens); the limit is learnt from Groq's replies, else config "groq_request_token_limit".
+        """
+        if self._fake_responder is not None:
+            return None
+        route = self.resolve_route(role, session_id)
+        if route.get("provider") != "groq" or not route.get("model"):
+            return None
+        with self.rates._lock:
+            learnt = self.rates._get(route["model"])["limits"].get("TPM")
+        return int(learnt or self.router.get("groq_request_token_limit", 8000))
+
     def get_active_provider_and_model(self, role: str, session_id: Optional[str] = None) -> Tuple[str, str]:
         route = self.resolve_route(role, session_id)
         return (route["provider"], route["model"])

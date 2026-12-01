@@ -64,7 +64,7 @@ const StoryCard: React.FC<{ s: BuildStoryState }> = ({ s }) => (
     <p className="text-brand-body leading-snug">{s.story.title}</p>
     <div className="flex flex-wrap gap-x-2 text-brand-muted">
       <span>{s.story.points} pt</span>
-      <span>review rounds {s.rounds ?? 0}</span>
+      <span>dev attempts {s.rounds ?? 0}</span>
       <span>QA rounds {s.qa_rounds ?? 0}</span>
     </div>
     {s.status === "done_perf_not_run" && (

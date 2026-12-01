@@ -93,6 +93,40 @@ def scrubbed_env(home_dir: str, network_allowed: bool = False) -> Dict[str, str]
     return env
 
 
+def setup_hint(command: str, root: str, output: str = "") -> str:
+    """
+    What is missing when a test or build command fails because the project is not set up yet. The tools' own
+    messages do not say it (Python's unittest answers a missing tests/ folder with "AssertionError: Path must be
+    within the project"), and a developer agent spent its whole token cap rewriting the server instead.
+    """
+    if not root or not os.path.isdir(root):
+        return ""
+    top = sorted(f for f in os.listdir(root) if not f.startswith("."))
+    cmd = str(command or "")
+    hints: List[str] = []
+    if cmd.startswith("python") and "unittest" in cmd:
+        m = re.search(r"-s\s+(\S+)", cmd)
+        test_dir = m.group(1) if m else "tests"
+        path = os.path.join(root, test_dir)
+        if not os.path.isdir(path):
+            hints.append(f"there is no {test_dir}/ folder. Create {test_dir}/__init__.py (empty) and at least one "
+                         f"{test_dir}/test_<name>.py with unittest.TestCase tests (standard library only)")
+        elif not os.path.exists(os.path.join(path, "__init__.py")):
+            hints.append(f"{test_dir}/ has no __init__.py, so unittest cannot import it. Create {test_dir}/__init__.py (empty)")
+        elif "NO TESTS RAN" in output or re.search(r"Ran 0 tests", output):
+            hints.append(f"no tests were found. Test files must be named {test_dir}/test_<name>.py and define "
+                         f"unittest.TestCase classes with methods named test_<something>")
+        if "src" in top and not os.path.exists(os.path.join(root, "src", "__init__.py")):
+            hints.append("src/ has no __init__.py, so tests cannot import src.<module>. Create src/__init__.py (empty)")
+    if cmd.startswith(("npm", "npx")):
+        if "package.json" not in top:
+            hints.append("there is no package.json")
+        if "node_modules" not in top:
+            hints.append("packages are not installed and the sandbox has no network unless the client approved it, so "
+                         "use only Node's built-in modules such as node:test, node:http and node:assert")
+    return "; ".join(hints)
+
+
 def compact_output(output: str, exit_code: int, max_context: int = 20) -> Dict[str, Any]:
     """Summarises test/build output: counts, failing tests, first error with context."""
     lines = output.splitlines()
@@ -271,6 +305,10 @@ class Sandbox:
         summary = compact_output(output, code)
         summary.update({"command_id": command_id, "command": self.allowlist[command_id], "duration_ms": duration_ms,
                         "log_path": log_path, "ok": code == 0})
+        if code != 0:
+            hint = setup_hint(self.allowlist[command_id], self.root, output)
+            if hint:
+                summary["hint"] = "Project setup: " + hint
         return summary
 
     # ------------------------------------------------------------- dispatch

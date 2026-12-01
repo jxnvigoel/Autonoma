@@ -1,5 +1,5 @@
 {
-  "cloud_enabled": false,
+  "cloud_enabled": true,
   "local_default_model": "qwen2.5-coder:7b",
   "tiers": {
     "high": [
@@ -121,7 +121,7 @@
     "designer": "medium",
     "qa": "medium",
     "perf": "medium",
-    "devops": "medium",
+    "devops": "high",
     "ba": "low",
     "hr": "low",
     "recruiter": "low",
@@ -160,7 +160,25 @@
     "recruiter",
     "scrum"
   ],
-  "local_first_note": "All agents run on the local Ollama model (cloud_enabled is false). Every tier lists the local models best first, and the first one installed is used, so one installed model of 7b or larger serves every role. A smaller model still runs, but roles above its tier are reported as downgraded. The Groq entries are only used if cloud_enabled is turned on and GROQ_API_KEY is set.",
+  "local_first_note": "Groq is the default provider (cloud_enabled is true and GROQ_API_KEY is set in .env). Each tier tries its Groq models first; the Ollama models that follow are the fallback, and they are used for everything when cloud_enabled is false. Roles in local_first_roles use an installed Ollama model first to spare the Groq quota.",
   "ollama_timeout_s": 1800,
-  "ollama_keep_alive": "30m"
+  "ollama_keep_alive": "30m",
+  "judge_max_rounds": 2,
+  "build_max_rounds": 2,
+  "build_max_rounds_note": "Developer attempts per story (developer run, CI, Tech Lead review) and QA rounds before the story escalates. Each attempt can use the developer's whole token cap.",
+  "judge_max_rounds_note": "Judge rounds per Produce loop (PRD, architecture). A loop also stops as soon as a round scores no better than the best so far, and the best round's documents are kept.",
+  "auto_resume": {
+    "enabled": true,
+    "stages": [
+      "pm",
+      "architect"
+    ],
+    "max_age_hours": 24,
+    "note": "A stage that was running when the engine stopped is started again at the next engine start. Only stages that continue from their saved progress are listed; a run older than max_age_hours waits for Run again."
+  },
+  "agent_run_token_floor": {
+    "dev": 80000,
+    "default": 30000,
+    "note": "Smallest token cap one agent run gets during the build (developers and DevOps; others), whatever the hiring estimate said. One developer model round costs about 4,000 tokens."
+  }
 }

@@ -2,7 +2,10 @@ import os
 import re
 import json
 import time
+import hashlib
 import logging
+import threading
+from datetime import datetime, timezone
 from typing import Set, Dict, Any, List, Tuple, Optional
 
 try:
@@ -33,6 +36,140 @@ except ImportError:
 
 logger = logging.getLogger("autonoma-judge")
 
+try:
+    from llm_client import load_router as _load_router, DATA_PROJECTS_DIR as _PROJECTS_DIR
+except ImportError:
+    try:
+        from engine.llm_client import load_router as _load_router, DATA_PROJECTS_DIR as _PROJECTS_DIR
+    except ImportError:
+        _load_router = None
+        _PROJECTS_DIR = None
+
+# ------------------------------------------------------------------ verdict cache
+# A Judge call whose input is identical to one already judged (same part of the document, same sources, same
+# rubric, same code findings) gets the saved verdict instead of a new model call. In a second Judge round only the
+# parts that changed are judged again, and a re-run on unchanged documents costs no Judge tokens.
+JUDGE_CACHE_FILE = "judge_cache.json"
+JUDGE_CACHE_VERSION = 1
+JUDGE_CACHE_MAX = 200
+_judge_cache_lock = threading.Lock()
+
+
+def _judge_cache_path(session_id: Optional[str]) -> Optional[str]:
+    if not session_id or not _PROJECTS_DIR:
+        return None
+    project_dir = os.path.join(_PROJECTS_DIR, str(session_id))
+    return os.path.join(project_dir, JUDGE_CACHE_FILE) if os.path.isdir(project_dir) else None
+
+
+def _load_judge_cache(path: str) -> Dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def judge_chunk(prompt: str, system: str, task_id: str, session_id: Optional[str], target_role: str,
+                max_tokens: int = 3000) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """
+    One Judge call, answered from the project's verdict cache when exactly this input was judged before.
+    Returns (parsed verdict or None, meta); meta["from_cache"] is True for a cached answer. Only a parsed verdict
+    from a real provider, not degraded and not a fallback, is saved, so a weak or failed answer is never reused.
+    """
+    key = hashlib.sha256(json.dumps([JUDGE_CACHE_VERSION, task_id, system, prompt]).encode("utf-8")).hexdigest()
+    path = _judge_cache_path(session_id)
+    if path:
+        with _judge_cache_lock:
+            hit = _load_judge_cache(path).get(key)
+        if isinstance(hit, dict) and (hit.get("parsed") or {}).get("scores"):
+            logger.info(f"Judge {task_id}: unchanged since it was last judged; reusing that verdict (no model call)")
+            return hit["parsed"], {"from_cache": True, "provider": hit.get("provider"), "model": hit.get("model"),
+                                   "is_fallback": False, "is_degraded": False}
+    raw, meta = query_llm_with_meta(prompt=prompt, system=system, role="judge", target_role=target_role,
+                                    max_tokens=max_tokens, session_id=session_id, task_id=task_id)
+    parsed = robust_parse_judge_json(raw)
+    if (path and parsed and parsed.get("scores") and meta.get("provider") in ("groq", "ollama")
+            and not meta.get("is_degraded") and not meta.get("is_fallback")):
+        with _judge_cache_lock:
+            cache = _load_judge_cache(path)
+            cache[key] = {"parsed": parsed, "task": task_id, "provider": meta.get("provider"),
+                          "model": meta.get("model"), "at": datetime.now(timezone.utc).isoformat()}
+            if len(cache) > JUDGE_CACHE_MAX:
+                for old in sorted(cache, key=lambda k: str(cache[k].get("at", "")))[:len(cache) - JUDGE_CACHE_MAX]:
+                    cache.pop(old, None)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cache, f)
+            os.replace(tmp, path)
+    return parsed, meta
+
+
+def findings_for_chunk(findings: List[Dict[str, Any]], chunk_text: str, limit: int = 20) -> List[Dict[str, Any]]:
+    """
+    The code-audit findings that quote text in this part of the document. Every finding still goes into the final
+    verdict (code merges them); each Judge call only needs its own, and a change elsewhere in the document then
+    leaves this call's input, and its cached verdict, unchanged.
+    """
+    low = (chunk_text or "").lower()
+    return [f for f in findings or [] if isinstance(f, dict) and str(f.get("text", "")).strip()
+            and str(f.get("text", "")).strip().lower() in low][:limit]
+
+# A short reply ("YESS FULL", "NOTIFICATION") says nothing without the question it answers.
+SHORT_ANSWER_CHARS = 80
+DEFAULT_JUDGE_ROUNDS = 2
+
+
+def judge_round_limit() -> int:
+    """
+    Judge rounds per Produce loop (config/model_router.json "judge_max_rounds", default 2). Recorded runs never
+    turned a failed document into a passing one in a third round, and each round costs more than writing the PRD.
+    """
+    try:
+        return max(1, int((_load_router() if _load_router else {}).get("judge_max_rounds", DEFAULT_JUDGE_ROUNDS)))
+    except (TypeError, ValueError):
+        return DEFAULT_JUDGE_ROUNDS
+
+
+def verdict_rank(verdict: Dict[str, Any]) -> Tuple[int, int]:
+    """Higher is better: a pass first, then the score less the unsupported claims."""
+    return (1 if verdict.get("pass") else 0,
+            int(verdict.get("total") or 0) - len(verdict.get("unsupported_claims") or []))
+
+
+def qa_source_lines(qa_map: Dict[str, Any], question_chars: int = 480) -> List[str]:
+    """
+    The discovery log as the Judge's source of truth. A short answer is shown with the BA question it answers
+    (condensed), so a fact the client confirmed ("YESS FULL" to "set a monthly budget for each category?") is not
+    flagged as invented. Long answers stand on their own.
+    """
+    lines: List[str] = []
+    for qid, entry in (qa_map or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        answer = str(entry.get("answer", "")).strip()
+        question = re.sub(r"\s+", " ", str(entry.get("question", ""))).strip()
+        if question and len(answer) < SHORT_ANSWER_CHARS:
+            if len(question) > question_chars:
+                half = question_chars // 2
+                question = question[:half].rstrip() + " … " + question[-half:].lstrip()
+            lines.append(f"[{qid}] BA asked: {question} | Client answered: {answer}")
+        else:
+            lines.append(f"[{qid}] {answer}")
+    return lines
+
+
+# The verdict is read by code, not people, and every visible word is billed as output. Full marks need no essay.
+JUDGE_ANSWER_LENGTH_RULES = """KEEP THE ANSWER SHORT:
+- A criterion with full marks: "evidence" is one short quote or a list of IDs (at most 15 words); "fix" is "".
+- A criterion that lost points: "evidence" says exactly what is missing or wrong (at most 40 words); "fix" is one
+  concrete instruction (at most 40 words).
+- Each unsupported claim: "text" is the exact quote (at most 25 words, copied character for character) and "reason"
+  is one sentence.
+- No other keys, no prose outside the JSON."""
+
+
 JUDGE_GENERIC_SYSTEM_PROMPT = """You are the LLM Judge (Handbook Chapter 14) for a software engineering agent office.
 Score the artifact section you are given against ONLY the TARGET RUBRIC CRITERIA listed in the request, using
 exactly those criterion ids and each criterion's own 0-3 scale. Do not invent, rename or add criteria.
@@ -48,7 +185,7 @@ Rules:
 Respond ONLY with a JSON object:
 {"scores": [{"criterion": "<id from the request>", "score": 0, "max": 3, "evidence": "...", "fix": "..."}],
  "unsupported_claims": [{"section": "...", "text": "exact quote", "reason": "..."}]}
-"""
+""" + JUDGE_ANSWER_LENGTH_RULES
 
 
 def resolve_rubric_path(rubric_path: str) -> str:
@@ -101,32 +238,10 @@ CRITICAL MUST-PASS RULES:
 5. hallucination_and_grounding MUST be 3/3 (zero invented roles, zero ungrounded metrics, zero unprompted tech stack choices, zero placeholders).
 
 OUTPUT FORMAT:
-Respond ONLY with a valid JSON object matching this schema:
-{
-  "artifact": "docs/prd.md",
-  "rubric": "skills/pm/rubric.json",
-  "scores": [
-    {
-      "criterion": "fr_coverage",
-      "score": 3,
-      "max": 3,
-      "evidence": "Direct quotes from PRD showing coverage",
-      "fix": ""
-    }
-  ],
-  "unsupported_claims": [
-    {
-      "section": "Section name",
-      "text": "Exact text quote",
-      "reason": "Why this claim is unsupported or violates the Quality Bar"
-    }
-  ],
-  "total": 24,
-  "max": 24,
-  "pass": true,
-  "verdict_summary": "Summary of verdict"
-}
-"""
+Respond ONLY with a valid JSON object matching this schema (code adds the total, the pass/fail and the summary):
+{"scores": [{"criterion": "fr_coverage", "score": 3, "max": 3, "evidence": "short quote", "fix": ""}],
+ "unsupported_claims": [{"section": "Section name", "text": "exact quote", "reason": "one sentence"}]}
+""" + JUDGE_ANSWER_LENGTH_RULES
 
 
 def validate_asm_oq_entry(text: str) -> Tuple[bool, str]:
@@ -724,10 +839,7 @@ def evaluate_prd_with_judge(
     code_unsupported, code_audits = run_code_level_audits(prd_text, parsed_ba)
 
     # Step 2: Build evaluation context for LLM Judge
-    qa_items = []
-    for k, v in parsed_ba.get("qa_map", {}).items():
-        ans = v.get("answer", "").strip()
-        qa_items.append(f"[{k}] {ans}")
+    qa_items = qa_source_lines(parsed_ba.get("qa_map", {}))
     intake = parsed_ba.get("intake") or {}
     if intake:
         # The client's intake form is a source of truth alongside the Q&A log.
@@ -804,6 +916,17 @@ Return ONLY valid JSON."""
     if query_llm_with_meta:
         all_chunks_ok = True
         personas_list = [f"[{p.get('id', 'P-01')}] {p.get('persona', '')}: {p.get('goal', '')}" for p in parsed_ba.get("personas", [])]
+        # Each part sees only some PRD sections, so it is told which NFR-, ASM- and OQ- ids exist and where each
+        # one's target comes from; otherwise an AC citing [NFR-01] reads as an invented id.
+        defined = [f"[{f.get('id')}] {f.get('feature', '')} ({f.get('priority', 'Must')}; source [{str(f.get('source', '')).strip('[]')}])"
+                   for f in parsed_ba.get("functional_reqs", []) or [] if isinstance(f, dict) and f.get("id")]
+        defined += [f"[{n.get('id')}] {n.get('nfr', '')}: {n.get('target', '')} (source {n.get('source', '')})"
+                    for n in parsed_ba.get("non_functional_reqs", []) or [] if isinstance(n, dict) and n.get("id")]
+        defined += [f"[{a.get('id')}] {str(a.get('text', ''))[:140]} (assumption, awaiting client at Gate 1)"
+                    for a in parsed_ba.get("assumptions", []) or [] if isinstance(a, dict) and a.get("id")]
+        defined += [f"[{o.get('id')}] {str(o.get('text', ''))[:120]} (open question to the client)"
+                    for o in parsed_ba.get("open_questions", []) or [] if isinstance(o, dict) and o.get("id")]
+        defined_block = "\n".join(defined) or "(none)"
         for chunk_id, chunk_content, target_criteria in chunks:
             chunk_rubric = [c for c in rubric_data.get("criteria", []) if c.get("id") in target_criteria]
             chunk_prompt = f"""EVALUATE THIS SECTION CHUNK OF THE PRODUCT REQUIREMENT DOCUMENT (PRD).
@@ -817,12 +940,15 @@ DISCOVERY CONTEXT (SOURCE OF TRUTH):
 VERIFIED PERSONAS (SECTION 3):
 {chr(10).join(personas_list)}
 
+REQUIREMENT IDS DEFINED FOR THIS PRD (an item citing an ASM- or OQ- id is correctly filed as unconfirmed, not invented):
+{defined_block}
+
 CLIENT TIMELINE & BUDGET CONSTRAINTS:
 - Timeline: {parsed_ba.get('timeline') or 'not stated by the client'}
 - Budget: {parsed_ba.get('budget') or 'not stated by the client'}
 
-CODE AUDIT FINDINGS:
-{json.dumps(code_unsupported, indent=2)}
+CODE AUDIT FINDINGS (in this part):
+{json.dumps(findings_for_chunk(code_unsupported, chunk_content), indent=1)}
 
 CANDIDATE PRD SECTION CHUNK:
 ```markdown
@@ -831,26 +957,19 @@ CANDIDATE PRD SECTION CHUNK:
 
 MANDATORY RULES:
 1. You MUST return a score object in the 'scores' array for EACH of these criteria: {target_criteria}.
-2. Score each criterion 0-3 with specific evidence quotes and concrete fixes.
+2. Score each criterion 0-3; evidence and a fix only where points are lost (see the length rules).
 3. List any unsupported claims or hallucinations in `unsupported_claims`.
 4. Return ONLY valid JSON matching the Judge schema."""
 
             try:
-                raw_chunk, meta = query_llm_with_meta(
-                    prompt=chunk_prompt,
-                    system=JUDGE_SYSTEM_PROMPT,
-                    role="judge",
-                    target_role="pm",
-                    max_tokens=3000,  # reasoning models need room before the verdict
-                    session_id=session_id,
-                    task_id=f"judge_prd_{chunk_id}"
-                )
+                # max_tokens: reasoning models need room before the verdict
+                parsed_chunk, meta = judge_chunk(chunk_prompt, JUDGE_SYSTEM_PROMPT, f"judge_prd_{chunk_id}",
+                                                 session_id, target_role="pm", max_tokens=3000)
                 if meta.get("is_fallback"):
                     is_fallback = True
                 if meta.get("is_degraded"):
                     is_degraded = True
 
-                parsed_chunk = robust_parse_judge_json(raw_chunk)
                 if parsed_chunk and parsed_chunk.get("scores"):
                     for s in parsed_chunk.get("scores", []):
                         if not any(cs.get("criterion") == s.get("criterion") for cs in chunk_scores):
@@ -1564,7 +1683,7 @@ Return ONLY valid JSON matching the Judge schema."""
         # The document cites the client's answers as [Q-###] (users, load, hosting limits); without them the Judge
         # calls a correctly cited number ungrounded.
         qa_map = (parsed_ba or {}).get("qa_map") or {}
-        client_answers = " ".join(f"[{k}] {v.get('answer', '')}" for k, v in qa_map.items() if isinstance(v, dict))[:2500]
+        client_answers = " ".join(qa_source_lines(qa_map, question_chars=300))[:3000]
         answers_block = f"\nCLIENT ANSWERS (the source the [Q-###] citations point to):\n{client_answers}\n" if client_answers else ""
         extra_by_chunk = {
             "chunk_1_stack_adrs": answers_block + adr_line,
@@ -1595,9 +1714,13 @@ Return ONLY valid JSON matching the Judge schema."""
                                                  ("discovered_metrics", "metric"), ("discovered_non_goals", "non_goal"),
                                                  ("functional_reqs", "feature"))
                               for item in (parsed_ba or {}).get(key) or [] if isinstance(item, dict) and item.get("id"))
+        # The Architect is told to cite the client's answers as [Q-###]; without them in this list the Judge called
+        # every such citation an undefined id.
+        q_ids = ", ".join(str(k) for k in ((parsed_ba or {}).get("qa_map") or {}))
         requirement_ids = (f"\nREQUIREMENT IDS THAT EXIST (defined in the PRD; citing them is correct): "
                            f"{nfr_list or '(no NFRs listed)'}; features {feature_ids or '(none)'}"
-                           f"{'; ' + other_ids if other_ids else ''}\n")
+                           f"{'; ' + other_ids if other_ids else ''}"
+                           f"{'; client answers ' + q_ids + ' (citing them is correct)' if q_ids else ''}\n")
 
         all_chunks_ok = True
         for chunk_id, chunk_content, target_criteria in chunks:
@@ -1610,34 +1733,27 @@ TARGET RUBRIC CRITERIA:
 DISCOVERY / PRD CONTEXT:
 {prd_text[:800]}
 {requirement_ids}
-CODE AUDIT FINDINGS ({len(code_unsupported)} total; first 20 shown):
-{json.dumps(code_unsupported[:20], indent=1)}
+CODE AUDIT FINDINGS (in this part):
+{json.dumps(findings_for_chunk(code_unsupported, chunk_content + extra_by_chunk.get(chunk_id, "")), indent=1)}
 
 CANDIDATE ARCHITECTURE SECTION CHUNK:
 ```markdown
 {chunk_content}
 ```
 {extra_by_chunk.get(chunk_id, "")}
-Score the target criteria on 0-3 with specific evidence quotes and concrete fixes.
+Score the target criteria on 0-3; evidence and a fix only where points are lost (see the length rules).
 List any unsupported claims or over-engineering in `unsupported_claims`.
 Return ONLY valid JSON matching the Judge schema."""
 
             try:
-                raw_chunk, meta = query_llm_with_meta(
-                    prompt=chunk_prompt,
-                    system=JUDGE_GENERIC_SYSTEM_PROMPT,
-                    role="judge",
-                    target_role="architect",
-                    max_tokens=3000,  # reasoning models need room before the verdict
-                    session_id=session_id,
-                    task_id=f"judge_arch_{chunk_id}"
-                )
+                # max_tokens: reasoning models need room before the verdict
+                parsed_chunk, meta = judge_chunk(chunk_prompt, JUDGE_GENERIC_SYSTEM_PROMPT, f"judge_arch_{chunk_id}",
+                                                 session_id, target_role="architect", max_tokens=3000)
                 if meta.get("is_fallback"):
                     is_fallback = True
                 if meta.get("is_degraded"):
                     is_degraded = True
 
-                parsed_chunk = robust_parse_judge_json(raw_chunk)
                 if parsed_chunk and parsed_chunk.get("scores"):
                     for s in parsed_chunk.get("scores", []):
                         if not any(cs.get("criterion") == s.get("criterion") for cs in chunk_scores):
@@ -1934,10 +2050,10 @@ def run_designer_code_audits(
 
     # 3. Feature Coverage Check (Quality Bar 8.2.5: every Must-have F- has a journey)
     must_features = []
-    f_blocks = re.split(r"(?=###\s*F-\d+:)", prd_text)
+    f_blocks = re.split(r"(?=###\s*(?:Feature\s+)?F-\d+:)", prd_text)
     for b in f_blocks:
-        if b.startswith("### F-"):
-            m = re.match(r"###\s*(F-\d+):", b)
+        if re.match(r"###\s*(?:Feature\s+)?F-\d+:", b):
+            m = re.match(r"###\s*(?:Feature\s+)?(F-\d+):", b)
             if m:
                 fid = m.group(1).strip()
                 prio_m = re.search(r"-\s*\*\*Priority\*\*:\s*([^\n]+)", b)

@@ -17,6 +17,8 @@ Rule: LLM writes, code validates.
 
 import os
 import re
+import copy
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
 import uuid
@@ -29,13 +31,13 @@ from pydantic import BaseModel
 try:
     from requirements_parser import parse_ba_data, render_requirements_markdown
     from token_ledger import calculate_project_estimate
-    from judge import evaluate_prd_with_judge
+    from judge import evaluate_prd_with_judge, judge_round_limit, verdict_rank
     from llm_client import default_llm_client, query_llm_with_meta
     from validators import validate_prd_pre_judge
 except ImportError:
     from engine.requirements_parser import parse_ba_data, render_requirements_markdown
     from engine.token_ledger import calculate_project_estimate
-    from engine.judge import evaluate_prd_with_judge
+    from engine.judge import evaluate_prd_with_judge, judge_round_limit, verdict_rank
     from engine.llm_client import default_llm_client, query_llm_with_meta
     from engine.validators import validate_prd_pre_judge
 
@@ -85,40 +87,26 @@ def _generate_stamp(meta: Dict[str, Any], role_name: str = "Product Manager", is
 
 
 def generate_section_1_overview_llm(parsed_ba: Dict[str, Any], session_id: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
-    app_name = parsed_ba["app_name"]
-    description = parsed_ba["description"]
-    first_qid = parsed_ba["first_qid"]
-    category = parsed_ba.get("category", "Operational Workflow Application")
-    platforms = parsed_ba.get("platforms", "Desktop Application with full offline execution")
-
-    prompt = f"""You are the Product Manager. Generate Section 1 (App overview) of the PRD for '{app_name}' adhering to Appendix A.2.
-APP NAME: {app_name}
-ONE-LINE DESCRIPTION: {description}
-CATEGORY: {category}
-PLATFORMS: {platforms}
-SOURCE ID: [{first_qid}]
-
-Output format:
-## 1. App overview
-| Field | Value | Source |
-|---|---|---|
-| App name | {app_name} | [{first_qid}] |
-| One-line description | {description} | [{first_qid}] |
-| Category | {category} | [{first_qid}] |
-| Platforms | {platforms} | [{first_qid}] |
-
-Return ONLY the markdown heading and table."""
-
-    text, meta = query_llm_with_meta(
-        prompt=prompt,
-        role="pm",
-        session_id=session_id,
-        task_id="prd_sec_1_overview"
-    )
-    clean_text = text.strip()
-    if "## 1. App overview" not in clean_text:
-        clean_text = f"## 1. App overview\n{clean_text}"
-    return clean_text, meta
+    """
+    Section 1 is a four-row table of facts, so code writes it (no model call). Each value cites where the
+    grounding check found it: the intake form [INTAKE], a discovery turn [Q-...], or an assumption [ASM-...] to
+    confirm at Gate 1. A model writing this table cited [Q-001] for facts that came from the intake form, the
+    Judge flagged them, and rewrites replaced the values with placeholders, so the table failed in every round.
+    (The name is kept for callers and tests.)
+    """
+    sources = parsed_ba.get("overview_sources") or {}
+    first_qid = parsed_ba.get("first_qid", "Q-001")
+    rows = []
+    for label, key in (("App name", "app_name"), ("One-line description", "description"),
+                       ("Category", "category"), ("Platforms", "platforms")):
+        value = re.sub(r"\s*\|\s*", " / ", str(parsed_ba.get(key) or "").strip()) or "To be confirmed"
+        cited = sources.get(key) or [first_qid]
+        cited = [cited] if isinstance(cited, str) else cited
+        rows.append(f"| {label} | {value} | {' '.join(f'[{c}]' for c in cited)} |")
+    text = "## 1. App overview\n| Field | Value | Source |\n|---|---|---|\n" + "\n".join(rows)
+    meta = {"provider": "code", "model": "code", "latency_ms": 0, "cost_usd": 0.0,
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+    return text, meta
 
 
 def generate_section_2_problem_llm(parsed_ba: Dict[str, Any], session_id: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
@@ -302,6 +290,23 @@ def map_judge_findings_to_sections(verdict: Dict[str, Any]) -> Dict[str, List[st
     return out
 
 
+def _normalize_story(story: str, pid: str, persona: str) -> str:
+    """
+    The story's opening is a fixed format, so code writes it: "As a [P-01] <persona>, I want ...". A model that
+    wrote "As a Cricket Enthusiast, I want ..." or "As the [P-01] user ..." used to fail the feature three times
+    and then the whole PM run; only the wish and the benefit come from the model. Returns "" when the reply has
+    no "I want ... so that ..." to keep.
+    """
+    text = re.sub(r"\s+", " ", story or "").strip().strip('"')
+    if re.match(rf"As an?\s+\[{re.escape(pid)}\][^.]*?\bI\s+want\b.+\bso\s+that\b.+", text, re.IGNORECASE):
+        return text  # already in the format: kept as the model wrote it
+    m = re.search(r"\bI\s+(?:want|need|would like)\b(.+?)\bso\s+that\b(.+)$", text, re.IGNORECASE)
+    if not m or not m.group(1).strip() or not m.group(2).strip():
+        return ""
+    want, benefit = m.group(1).strip(" ,"), m.group(2).strip(" ,")
+    return f"As a [{pid}] {persona}, I want {want} so that {benefit}"
+
+
 def _render_ac(ac: Dict[str, Any]) -> str:
     """One Given / When / Then sentence, composed by code from the model's parts."""
     def part(key: str) -> str:
@@ -376,8 +381,11 @@ RULES:
             spec = {}
         acs_in = spec.get("acceptance_criteria") if isinstance(spec, dict) else None
         if not problems:
-            if not re.match(rf"As an?\s+\[{re.escape(pid)}\]", str(spec.get("story", "")), re.IGNORECASE):
-                problems.append(f"story must start with 'As a [{pid}]'")
+            story_text = _normalize_story(str(spec.get("story", "")), pid, p1.get("persona", "User"))
+            if story_text:
+                spec["story"] = story_text
+            else:
+                problems.append(f"story must be one sentence: 'As a [{pid}], I want ... so that ...'")
             if not isinstance(acs_in, list) or not 2 <= len(acs_in) <= 4:
                 problems.append("give 2 to 4 acceptance criteria")
             else:
@@ -416,11 +424,105 @@ RULES:
     return block, acs, meta
 
 
+def _latency_target(parsed_ba: Dict[str, Any]) -> str:
+    """Latency bound from NFR-01 (or the latency NFR), used in every feature's acceptance criteria."""
+    latency_target = "< 1.0 s"
+    for nfr in parsed_ba.get("non_functional_reqs", []):
+        if nfr.get("id") == "NFR-01" or "latency" in nfr.get("nfr", "").lower():
+            m = re.search(r"(?:<\s*\d+(?:\.\d+)?\s*(?:s|ms)|under\s+\d+(?:\.\d+)?\s*(?:s|ms)|\d+(?:\.\d+)?\s*(?:s|ms))", nfr.get("target", ""), re.IGNORECASE)
+            if m:
+                latency_target = m.group(0)
+    return latency_target
+
+
+# ------------------------------------------------------------------ section cache (resume and partial re-runs)
+# Every PRD section written by a model is saved with a fingerprint of exactly the inputs its prompt uses. A later
+# run (after an interruption, a Gate 1 change request, or Generate again) reuses each section whose inputs did not
+# change and writes only the rest. A run that ended with the Judge's findings leaves them here, so the next run
+# continues from them instead of starting over.
+PRD_SECTION_CACHE_FILE = "pm_sections.json"
+PRD_SECTION_CACHE_VERSION = 1
+
+
+def _pm_project_dir(session_id: Optional[str]) -> Optional[str]:
+    if not session_id:
+        return None
+    try:
+        from llm_client import DATA_PROJECTS_DIR as base
+    except ImportError:
+        from engine.llm_client import DATA_PROJECTS_DIR as base
+    project_dir = os.path.join(base, str(session_id))
+    return project_dir if os.path.isdir(project_dir) else None
+
+
+def section_fingerprint(key: str, parsed_ba: Dict[str, Any], features_list: Optional[List[Dict[str, Any]]] = None) -> str:
+    """Fingerprint of the inputs one section's prompt uses (sec2..sec9, or a feature id such as F-002)."""
+    g = parsed_ba.get
+    if key.startswith("F-"):
+        idx = int(key[2:])
+        feats = g("discovered_features") or []
+        inputs: Any = [g("app_name"), idx, feats[idx - 1] if 0 < idx <= len(feats) else None, g("personas"),
+                       _latency_target(parsed_ba)]
+    else:
+        inputs = {
+            "sec2": [g("app_name"), g("first_qid"), g("today_qid"), g("problem_qid"), g("shortcomings_qid"),
+                     g("today_text"), g("problem_text"), g("shortcomings_text")],
+            "sec3": [g("app_name"), g("first_qid"), g("personas")],
+            "sec4": [g("app_name"), g("first_qid"), g("discovered_goals"), g("discovered_non_goals"),
+                     g("discovered_metrics"), [(f.get("id"), f.get("title")) for f in features_list or []]],
+            "sec6": [g("app_name"), g("non_functional_reqs")],
+            "sec7": [g("app_name"), g("personas")],
+            "sec8": [g("app_name"), g("assumptions"), g("open_questions")],
+            "sec9": [g("app_name"), g("first_qid"), g("discovered_non_goals"), g("timeline"), g("budget")],
+        }.get(key)
+    blob = json.dumps([PRD_SECTION_CACHE_VERSION, key, inputs], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _slim_meta(meta: Any) -> Dict[str, Any]:
+    meta = meta if isinstance(meta, dict) else {}
+    return {k: meta.get(k) for k in ("provider", "model", "latency_ms", "usage", "cost_usd") if k in meta}
+
+
+def load_section_cache(session_id: Optional[str]) -> Dict[str, Any]:
+    project_dir = _pm_project_dir(session_id)
+    if not project_dir:
+        return {}
+    try:
+        with open(os.path.join(project_dir, PRD_SECTION_CACHE_FILE), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and data.get("version") == PRD_SECTION_CACHE_VERSION else {}
+
+
+def save_section_cache(session_id: Optional[str], state: Dict[str, Any], pending_feedback: Optional[Dict[str, List[str]]] = None) -> None:
+    """Saves the sections in `state` that have a fingerprint; `pending_feedback` replaces the stored Judge findings."""
+    project_dir = _pm_project_dir(session_id)
+    if not project_dir:
+        return
+    data = load_section_cache(session_id) or {}
+    fps = state.get("fps") or {}
+    data["version"] = PRD_SECTION_CACHE_VERSION
+    data["sections"] = {k: {"fp": fps[k], "text": text, "meta": _slim_meta(meta)}
+                        for k, (text, meta) in (state.get("sections") or {}).items() if k in fps and k != "sec1"}
+    data["features"] = {fid: {"fp": fps[fid], "block": block, "acs": acs, "meta": _slim_meta(meta)}
+                        for fid, (block, acs, meta) in (state.get("features") or {}).items() if fid in fps}
+    if pending_feedback is not None:
+        data["pending_feedback"] = pending_feedback
+    path = os.path.join(project_dir, PRD_SECTION_CACHE_FILE)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
 def generate_section_5_features_llm(
     parsed_ba: Dict[str, Any],
     session_id: Optional[str] = None,
     feedback_by_feature: Optional[Dict[str, List[str]]] = None,
-    previous_blocks: Optional[Dict[str, Tuple[str, List[Dict[str, Any]], Dict[str, Any]]]] = None
+    previous_blocks: Optional[Dict[str, Tuple[str, List[Dict[str, Any]], Dict[str, Any]]]] = None,
+    on_feature: Optional[Any] = None
 ) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Generates Section 5 by making one bounded LLM call per feature.
@@ -433,13 +535,7 @@ def generate_section_5_features_llm(
     personas = parsed_ba.get("personas", [])
     app_name = parsed_ba["app_name"]
 
-    # Latency bound from NFR-01
-    latency_target = "< 1.0 s"
-    for nfr in parsed_ba.get("non_functional_reqs", []):
-        if nfr.get("id") == "NFR-01" or "latency" in nfr.get("nfr", "").lower():
-            m = re.search(r"(?:<\s*\d+(?:\.\d+)?\s*(?:s|ms)|under\s+\d+(?:\.\d+)?\s*(?:s|ms)|\d+(?:\.\d+)?\s*(?:s|ms))", nfr.get("target", ""), re.IGNORECASE)
-            if m:
-                latency_target = m.group(0)
+    latency_target = _latency_target(parsed_ba)
 
     features_meta_list = []
     detailed_blocks = []
@@ -461,6 +557,8 @@ def generate_section_5_features_llm(
     with ThreadPoolExecutor(max_workers=min(workers, max(1, len(todo)))) as pool:
         for fid_, result in pool.map(_gen, todo):
             previous_blocks[fid_] = result
+            if on_feature:
+                on_feature(fid_)  # saved now, so an interrupted run keeps the features already written
 
     for idx, f in enumerate(discovered_features, start=1):
         fid = f"F-{idx:03d}"
@@ -676,6 +774,32 @@ def build_handbook_compliant_prd_section_by_section(
     sec_keys = {"prd_sec_1_overview": "sec1", "prd_sec_2_problem": "sec2", "prd_sec_3_users": "sec3",
                 "prd_sec_4_goals_metrics": "sec4", "prd_sec_6_nfr": "sec6", "prd_sec_7_risks": "sec7",
                 "prd_sec_8_assumptions": "sec8", "prd_sec_9_scope_changes": "sec9"}
+    fps: Dict[str, str] = state.setdefault("fps", {})
+    redo_keys = {sec_keys[k] for k in redo or [] if k in sec_keys} | \
+        {k[len("prd_sec_5_"):] for k in redo or [] if k.startswith("prd_sec_5_")}
+    if not state.get("cache_loaded"):
+        # Sections saved by an earlier run whose inputs are unchanged are reused (no model call).
+        state["cache_loaded"] = True
+        cache = load_section_cache(session_id)
+        reused = []
+        for key, entry in (cache.get("sections") or {}).items():
+            if key in sections or key in redo_keys or not isinstance(entry, dict):
+                continue
+            if key == "sec4":
+                state["cached_sec4"] = entry  # checked once the features are known
+            elif entry.get("fp") == section_fingerprint(key, parsed_ba):
+                sections[key] = (entry.get("text", ""), entry.get("meta") or {})
+                fps[key] = entry["fp"]
+                reused.append(key)
+        for fid, entry in (cache.get("features") or {}).items():
+            if fid in feature_blocks or fid in redo_keys or not isinstance(entry, dict):
+                continue
+            if entry.get("fp") == section_fingerprint(fid, parsed_ba):
+                feature_blocks[fid] = (entry.get("block", ""), entry.get("acs") or [], entry.get("meta") or {})
+                fps[fid] = entry["fp"]
+                reused.append(fid)
+        if reused:
+            logger.info(f"PRD: reusing {len(reused)} sections whose inputs did not change: {sorted(reused)}")
     for key in redo or []:
         if key in sec_keys:
             sections.pop(sec_keys[key], None)
@@ -683,38 +807,49 @@ def build_handbook_compliant_prd_section_by_section(
             feature_blocks.pop(key[len("prd_sec_5_"):], None)
     regenerate_all = not sections and not feature_blocks
 
+    def _ensure(key: str, make, features_list: Optional[List[Dict[str, Any]]] = None) -> None:
+        if key not in sections:
+            sections[key] = make()
+            if key != "sec1":
+                fps[key] = section_fingerprint(key, parsed_ba, features_list)
+                save_section_cache(session_id, state)
+
+    def _feature_done(fid: str) -> None:
+        fps[fid] = section_fingerprint(fid, parsed_ba)
+        save_section_cache(session_id, state)
+
     for attempt in range(1, max_attempts + 1):
         logger.info(f"Generating PRD section by section via LLM (attempt {attempt}/{max_attempts})...")
 
         if regenerate_all:
             feature_blocks.clear()
             sections.clear()
-        # Sections that passed are reused; only failing parts are regenerated, with their errors.
-        if "sec1" not in sections:
-            sections["sec1"] = generate_section_1_overview_llm(parsed_ba, session_id=session_id)
-        if "sec2" not in sections:
-            sections["sec2"] = generate_section_2_problem_llm(parsed_ba, session_id=session_id)
-        if "sec3" not in sections:
-            sections["sec3"] = generate_section_3_users_llm(parsed_ba, session_id=session_id)
+        # Sections that passed (or were saved by an earlier run with the same inputs) are reused; only failing or
+        # changed parts are regenerated. Each one is saved as soon as it is written.
+        _ensure("sec1", lambda: generate_section_1_overview_llm(parsed_ba, session_id=session_id))
+        _ensure("sec2", lambda: generate_section_2_problem_llm(parsed_ba, session_id=session_id))
+        _ensure("sec3", lambda: generate_section_3_users_llm(parsed_ba, session_id=session_id))
         # 5. Features (generated first so Goals can cite them)
         sec5, features_meta, features_list = generate_section_5_features_llm(
-            parsed_ba, session_id=session_id, feedback_by_feature=feedback_by_feature, previous_blocks=feature_blocks)
-        if "sec4" not in sections:
-            sections["sec4"] = generate_section_4_goals_metrics_llm(parsed_ba, features_list, session_id=session_id)
-        if "sec6" not in sections:
-            sections["sec6"] = generate_section_6_nfr_summary_llm(parsed_ba, session_id=session_id)
-        if "sec7" not in sections:
-            sections["sec7"] = generate_section_7_risks_llm(parsed_ba, session_id=session_id)
-        if "sec8" not in sections:
-            sections["sec8"] = generate_section_8_assumptions_llm(parsed_ba, session_id=session_id)
-        if "sec9" not in sections:
-            sections["sec9"] = generate_section_9_scope_changes_llm(parsed_ba, session_id=session_id)
+            parsed_ba, session_id=session_id, feedback_by_feature=feedback_by_feature, previous_blocks=feature_blocks,
+            on_feature=_feature_done)
+        cached_sec4 = state.pop("cached_sec4", None)
+        if ("sec4" not in sections and cached_sec4 and "sec4" not in redo_keys
+                and cached_sec4.get("fp") == section_fingerprint("sec4", parsed_ba, features_list)):
+            sections["sec4"] = (cached_sec4.get("text", ""), cached_sec4.get("meta") or {})
+            fps["sec4"] = cached_sec4["fp"]
+        _ensure("sec4", lambda: generate_section_4_goals_metrics_llm(parsed_ba, features_list, session_id=session_id),
+                features_list)
+        _ensure("sec6", lambda: generate_section_6_nfr_summary_llm(parsed_ba, session_id=session_id))
+        _ensure("sec7", lambda: generate_section_7_risks_llm(parsed_ba, session_id=session_id))
+        _ensure("sec8", lambda: generate_section_8_assumptions_llm(parsed_ba, session_id=session_id))
+        _ensure("sec9", lambda: generate_section_9_scope_changes_llm(parsed_ba, session_id=session_id))
         (sec1, m1), (sec2, m2), (sec3, m3) = sections["sec1"], sections["sec2"], sections["sec3"]
         (sec4, m4), (sec6, m6), (sec7, m7) = sections["sec4"], sections["sec6"], sections["sec7"]
         (sec8, m8), (sec9, m9) = sections["sec8"], sections["sec9"]
 
-        # Assemble full document
-        stamp = _generate_stamp(m1, role_name="Product Manager")
+        # Assemble full document (section 1 is written by code, so the stamp names the model of section 2)
+        stamp = _generate_stamp(m2, role_name="Product Manager")
         full_prd = (
             f"{stamp}"
             f"# Product Requirement Document (PRD): {app_name}\n\n"
@@ -756,6 +891,97 @@ def build_handbook_compliant_prd_section_by_section(
         f"PRD generation failed pre-Judge code validation after {max_attempts} attempts. "
         f"Errors: {json.dumps(last_validation_errors, indent=2)}"
     )
+
+
+def produce_prd_with_judge(parsed_ba: Dict[str, Any], session_id: Optional[str],
+                           requirements_content: str = "") -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Produce loop (Handbook 32 Produce): code validation inside the builder, then the Judge; the Judge's findings go
+    back to the sections they concern, which are rebuilt and re-judged. The loop stops at the round limit
+    (judge_max_rounds, default 2) or as soon as a round scores no better than the best so far: in the recorded runs
+    a further round never turned a failed PRD into a passing one, and each round costs more tokens than writing
+    the whole PRD. The best round's PRD, features and verdict are returned.
+    """
+    prd_state: Dict[str, Any] = {}
+    redo: List[str] = []
+    # The previous run ended with the Judge's findings: this run starts by fixing those sections (with the notes)
+    # instead of writing the whole PRD again.
+    pending = load_section_cache(session_id).get("pending_feedback") or {}
+    if pending:
+        logger.info(f"PRD: continuing from the last run's Judge findings for {sorted(pending)}")
+        _SECTION_FEEDBACK.update(pending)
+        redo = list(pending)
+    judge_rounds: List[Dict[str, Any]] = []
+    max_rounds = judge_round_limit()
+    best: Optional[Tuple[Tuple[int, int], str, List[Dict[str, Any]], Dict[str, Any], int, Dict[str, Any]]] = None
+    stop_reason = ""
+    for judge_round in range(1, max_rounds + 1):
+        try:
+            final_prd, features_list = build_handbook_compliant_prd_section_by_section(
+                parsed_ba=parsed_ba,
+                session_id=session_id,
+                requirements_content=requirements_content,
+                state=prd_state,
+                redo=redo
+            )
+        except ValueError as e:
+            if best is None:
+                raise
+            # A rewrite that cannot pass the code checks must not throw away the PRD the Judge already scored.
+            _SECTION_FEEDBACK.clear()
+            stop_reason = f"the round {judge_round} rewrite failed the code checks ({e}); round {best[4]} was kept"
+            logger.warning(f"PRD: {stop_reason}")
+            judge_rounds.append({"round": judge_round, "pass": False, "total": None, "max": None,
+                                 "unsupported": None, "rewrite_failed": str(e)[:300]})
+            break
+        _SECTION_FEEDBACK.clear()
+        judge_verdict = evaluate_prd_with_judge(
+            prd_text=final_prd,
+            parsed_ba=parsed_ba,
+            rubric_path="skills/pm/rubric.json",
+            session_id=session_id
+        )
+        judge_rounds.append({"round": judge_round, "pass": judge_verdict.get("pass"),
+                             "total": judge_verdict.get("total"), "max": judge_verdict.get("max"),
+                             "unsupported": len(judge_verdict.get("unsupported_claims") or [])})
+        rank = verdict_rank(judge_verdict)
+        improved = best is None or rank > best[0]
+        if improved:
+            snapshot = {k: v for k, v in prd_state.items() if k in ("sections", "features", "fps")}
+            best = (rank, final_prd, features_list, judge_verdict, judge_round, copy.deepcopy(snapshot))
+        if judge_verdict.get("pass"):
+            stop_reason = f"passed in round {judge_round}"
+            break
+        if judge_verdict.get("is_degraded"):
+            stop_reason = f"round {judge_round} was judged by a fallback model"
+            break
+        if not improved:
+            stop_reason = f"round {judge_round} scored no better than round {best[4]}; further rounds were skipped"
+            break
+        if judge_round == max_rounds:
+            stop_reason = f"round limit ({max_rounds}) reached"
+            break
+        feedback = map_judge_findings_to_sections(judge_verdict)
+        if not feedback:
+            stop_reason = f"round {judge_round} named no section to fix"
+            break
+        logger.info(f"PRD Judge round {judge_round} failed; rebuilding {sorted(feedback)} with the Judge's findings")
+        _SECTION_FEEDBACK.update(feedback)
+        redo = list(feedback)
+    _SECTION_FEEDBACK.clear()
+    if best is not None and (best[4] != judge_rounds[-1]["round"] or judge_rounds[-1].get("rewrite_failed")):
+        logger.info(f"Keeping round {best[4]}'s PRD: it scored better than round {judge_rounds[-1]['round']}")
+        final_prd, features_list, judge_verdict = best[1], best[2], best[3]
+    if best is not None:
+        # The saved sections are the kept round's, with its findings for the next run (none once it passed).
+        save_section_cache(session_id, best[5],
+                           pending_feedback={} if judge_verdict.get("pass") else map_judge_findings_to_sections(judge_verdict))
+    logger.info(f"PRD Judge loop ended: {stop_reason}")
+    judge_verdict["judge_rounds"] = judge_rounds
+    judge_verdict["judge_stop_reason"] = stop_reason
+    if parsed_ba.get("grounding_notes"):
+        judge_verdict["grounding_notes"] = parsed_ba["grounding_notes"]
+    return final_prd, features_list, judge_verdict
 
 
 # ==============================================================================
@@ -812,39 +1038,7 @@ def start_pm_session(req: PMSessionRequest):
     with open(req_file, "w", encoding="utf-8") as f:
         f.write(requirements_content)
 
-    # Produce loop (Handbook 32 Produce): code validation inside the builder, then the Judge; the Judge's
-    # findings go back to the sections they concern, which are rebuilt and re-judged (max 2 rounds).
-    prd_state: Dict[str, Any] = {}
-    redo: List[str] = []
-    judge_rounds: List[Dict[str, Any]] = []
-    for judge_round in range(1, 4):
-        final_prd, features_list = build_handbook_compliant_prd_section_by_section(
-            parsed_ba=parsed_ba,
-            session_id=session_id,
-            requirements_content=requirements_content,
-            state=prd_state,
-            redo=redo
-        )
-        _SECTION_FEEDBACK.clear()
-        judge_verdict = evaluate_prd_with_judge(
-            prd_text=final_prd,
-            parsed_ba=parsed_ba,
-            rubric_path="skills/pm/rubric.json",
-            session_id=session_id
-        )
-        judge_rounds.append({"round": judge_round, "pass": judge_verdict.get("pass"),
-                             "total": judge_verdict.get("total"), "max": judge_verdict.get("max"),
-                             "unsupported": len(judge_verdict.get("unsupported_claims") or [])})
-        if judge_verdict.get("pass") or judge_verdict.get("is_degraded") or judge_round == 3:
-            break
-        feedback = map_judge_findings_to_sections(judge_verdict)
-        if not feedback:
-            break
-        logger.info(f"PRD Judge round {judge_round} failed; rebuilding {sorted(feedback)} with the Judge's findings")
-        _SECTION_FEEDBACK.update(feedback)
-        redo = list(feedback)
-    _SECTION_FEEDBACK.clear()
-    judge_verdict["judge_rounds"] = judge_rounds
+    final_prd, features_list, judge_verdict = produce_prd_with_judge(parsed_ba, session_id, requirements_content)
 
     with open(prd_file, "w", encoding="utf-8") as f:
         f.write(final_prd)

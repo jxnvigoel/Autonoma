@@ -92,7 +92,7 @@ def load_router_config() -> Dict[str, Any]:
         "roles": {
             "architect": "high", "tech-lead": "high", "judge": "high",
             "frontend": "high", "backend": "high", "fullstack": "high", "engineer": "high",
-            "pm": "medium", "designer": "medium", "qa": "medium", "perf": "medium", "devops": "medium",
+            "pm": "medium", "designer": "medium", "qa": "medium", "perf": "medium", "devops": "high",
             "ba": "low", "hr": "low", "recruiter": "low", "scrum": "low"
         }
     }

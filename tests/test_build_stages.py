@@ -136,10 +136,35 @@ class ToolProtocolTest(unittest.TestCase):
         sb = Sandbox(tmp, "backend", allow or {}, log_dir=os.path.join(tmp, "logs"))
         return AgentRunner("test-proj", "be-1", "backend", sb, **kw)
 
-    def test_invalid_reply_twice_blocks_the_run(self):
-        res = self._runner(["not json", "still not json"]).run("task", "ctx", "t")
+    def test_invalid_replies_in_a_row_block_the_run(self):
+        res = self._runner(["not json", "still not json", "again not json"]).run("task", "ctx", "t")
         self.assertEqual(res.status, "blocked")
-        self.assertIn("invalid reply twice", res.error)
+        self.assertIn("invalid reply 3 times in a row", res.error)
+
+    def test_invented_tool_names_map_to_real_tools(self):
+        from agent_runtime import normalize_reply
+        obj, notes = normalize_reply({"tool_calls": [{"name": "tool.run_file", "input": {"command": "test"}},
+                                                     {"name": "create_file", "input": {"path": "a.py", "content": "x"}}]},
+                                     ["run", "write_file", "read_file"], ["test"])
+        self.assertEqual([c["name"] for c in obj["tool_calls"]], ["run", "write_file"])
+
+    def test_prompt_is_fitted_under_the_providers_request_limit(self):
+        from unittest import mock
+        import agent_runtime
+        sizes = []
+        replies = iter([json.dumps({"tool_calls": [{"name": "read_file", "input": {"path": "README.md"}}]})] * 5 +
+                       [json.dumps({"final": {"status": "done"}})])
+
+        def fake_query(prompt, system, max_tokens, **kw):
+            sizes.append((len(system) + len(prompt)) // 3 + max_tokens)
+            return {"text": next(replies), "usage": {"prompt_tokens": 10, "completion_tokens": 10}}
+
+        runner = self._runner([])
+        with mock.patch.object(agent_runtime.default_llm_client, "request_token_limit", return_value=8000), \
+                mock.patch.object(agent_runtime.default_llm_client, "query", side_effect=fake_query):
+            res = runner.run("task", "C" * 40000, "t")
+        self.assertEqual(res.status, "done")
+        self.assertTrue(all(s <= 8000 for s in sizes), sizes)
 
     def test_one_parse_retry_then_success(self):
         res = self._runner(["oops", json.dumps({"final": {"status": "done"}})]).run("task", "ctx", "t")

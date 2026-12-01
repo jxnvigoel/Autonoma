@@ -286,7 +286,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
             <div className="p-4 rounded-xl border bg-brand-card/40 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-brand-headline">
-                  Stage 3 Automated Code-Level Validators (Handbook Step 12)
+                  Automated design checks
                 </span>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${

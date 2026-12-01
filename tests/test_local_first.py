@@ -243,9 +243,8 @@ class LocalFirstClientTest(unittest.TestCase):
                 self.client._num_ctx_for("m", "", "p" * 60000, 500)
 
     def test_shipped_router_runs_every_role_on_one_installed_ollama_model(self):
-        """The project ships Ollama-only: one installed local model must serve every role at its own tier."""
+        """With the cloud off, one installed local model must serve every role at its own tier."""
         router = llm_client.load_router()
-        self.assertFalse(router["cloud_enabled"])
         for installed in ("qwen2.5-coder:7b", "qwen2.5-coder:14b", "qwen2.5-coder:32b"):
             with mock.patch.object(self.client, "list_ollama_models", return_value=_models(installed)):
                 for role in router["roles"]:

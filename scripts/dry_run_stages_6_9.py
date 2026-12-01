@@ -798,14 +798,14 @@ def run_dry_run(root, projects, db_path, pdir, fake, args):
     prop = devops.propose_allowlist(SID, projects)
     step("allowlist_proposed", {"stack": prop["stack"], "commands": prop["commands"], "problems": prop["problems"]})
     try:
-        build_loop.BuildLoop(SID, projects, db_path).prepare()
+        build_loop.BuildLoop(SID, projects, db_path, max_rounds=3).prepare()
         step("build_refused_without_allowlist", False)
     except RuntimeError as e:
         step("build_refused_without_allowlist", str(e))
     devops.approve_allowlist(SID, projects_dir=projects)
 
     # Stage 6-7
-    summary = build_loop.BuildLoop(SID, projects, db_path).run()
+    summary = build_loop.BuildLoop(SID, projects, db_path, max_rounds=3).run()
     step("build_1", {"status": summary["status"], "counts": summary["counts"]})
 
     # Stage 8: Beta -> UAT bug -> back to Stage 6 -> Beta again -> approve
@@ -814,7 +814,7 @@ def run_dry_run(root, projects, db_path, pdir, fake, args):
     fb = release.uat_feedback(SID, "I signed up as Ana@Example.com and cannot log in as ana@example.com", "bug",
                               projects, db_path)
     step("uat_feedback", {"q": fb["q_id"], "story": fb.get("story", {}).get("id")})
-    summary2 = build_loop.BuildLoop(SID, projects, db_path).run()
+    summary2 = build_loop.BuildLoop(SID, projects, db_path, max_rounds=3).run()
     step("build_2_after_uat", {"status": summary2["status"], "counts": summary2["counts"]})
     g3b = release.start_beta(SID, projects, db_path)
     step("gate3_reopened", {"status": g3b["status"], "issues": g3b["details"]["known_issues"]})

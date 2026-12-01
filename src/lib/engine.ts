@@ -583,7 +583,7 @@ export async function sendChatMessage(prompt: string, model?: string): Promise<C
  * Each stage function takes `attach`: true only waits for a job already running and never
  * starts one, so re-attaching after the job just finished cannot launch a second run.
  */
-export type JobKind = "pm" | "feasibility" | "architect" | "designer" | "hr" | "recruiter" | "scrum" | "readiness";
+export type JobKind = "pm" | "feasibility" | "architect" | "designer" | "hr" | "recruiter" | "scrum" | "readiness" | "resolve_gaps";
 
 export interface JobActivity {
   at: string;
@@ -797,18 +797,24 @@ export async function apiApproveGate1(
 /**
  * Gate 1: Request changes on PRD (routed through BA)
  */
-export async function apiRequestGate1Changes(sessionId: string, feedback: string): Promise<{ status: string; routed_qid: string }> {
+export async function apiRequestGate1Changes(
+  sessionId: string,
+  feedback: string,
+  reopenApproved = false
+): Promise<{ status: string; routed_qid: string; superseded?: { folder: string; moved: string[] } | null }> {
   const res = await fetch(`${ENGINE_BASE_URL}/gate1/request-changes`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       session_id: sessionId.trim(),
-      feedback: feedback.trim()
+      feedback: feedback.trim(),
+      reopen_approved: reopenApproved
     })
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => null);
-    throw new Error(errData?.detail || `HTTP ${res.status}`);
+    const detail = errData?.detail;
+    throw new Error((typeof detail === "object" ? detail?.summary : detail) || `HTTP ${res.status}`);
   }
   return await res.json();
 }
@@ -1260,6 +1266,11 @@ export async function apiStartReadinessReview(sessionId: string, attach = false)
   return attach ? waitForJob("readiness", sessionId) : runJob("readiness", sessionId);
 }
 
+/** Sends each readiness gap back to the stage that owns it, re-runs those stages, then reviews again. */
+export async function apiResolveReadinessGaps(sessionId: string, attach = false): Promise<any> {
+  return attach ? waitForJob("resolve_gaps", sessionId) : runJob("resolve_gaps", sessionId);
+}
+
 export async function apiGetReadinessStatus(
   sessionId: string
 ): Promise<{ session_id: string; state: ReadinessState; content: string }> {
@@ -1357,6 +1368,10 @@ export const apiGetBuildStatus = (sessionId: string) =>
 
 export const apiGetEvents = (sessionId: string, after = 0) =>
   engineJson<{ events: OfficeEvent[] }>(`/events/${sessionId}?after=${after}&limit=500`);
+
+/** The latest `tail` events, oldest first. */
+export const apiGetLatestEvents = (sessionId: string, tail = 60) =>
+  engineJson<{ events: OfficeEvent[] }>(`/events/${sessionId}?tail=${tail}`);
 
 export const apiStartBeta = (sessionId: string) =>
   engineJson<GateState>(`/beta/start/${sessionId}`, { method: "POST" });

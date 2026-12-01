@@ -27,6 +27,8 @@ interface StaffingReportViewerProps {
   onApproveGate2?: (notes?: string) => Promise<void>;
   onRequestGate2Changes?: (feedback: string) => Promise<void>;
   isApprovingGate2?: boolean;
+  /** Sets a new token limit for the project. */
+  onRaiseBudget?: (tokens: number) => Promise<unknown>;
 }
 
 export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
@@ -41,11 +43,35 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
   onApproveGate2,
   onRequestGate2Changes,
   isApprovingGate2 = false,
+  onRaiseBudget,
 }) => {
   const [activeTab, setActiveTab] = useState<"org" | "gate2" | "routing" | "skills" | "report">("org");
   const [copied, setCopied] = useState(false);
   const [approvalNotes, setApprovalNotes] = useState("");
   const [showGate2Feedback, setShowGate2Feedback] = useState(false);
+  const [newLimit, setNewLimit] = useState("");
+  const [raising, setRaising] = useState(false);
+  const [raiseMessage, setRaiseMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const spent = budgetGuard?.spent_tokens ?? 0;
+  const limitValue = Number(newLimit.replace(/[,\s_]/g, ""));
+  const limitValid = Number.isFinite(limitValue) && limitValue > spent;
+  const suggestions = [1_500_000, 2_000_000, 3_000_000].filter((v) => v > Math.max(spent, budgetGuard?.budget_limit_tokens ?? 0));
+
+  const handleRaise = async (tokens: number) => {
+    if (!onRaiseBudget || raising) return;
+    setRaising(true);
+    setRaiseMessage(null);
+    try {
+      await onRaiseBudget(tokens);
+      setRaiseMessage({ ok: true, text: `Budget set to ${tokens.toLocaleString()} tokens.` });
+      setNewLimit("");
+    } catch (e) {
+      setRaiseMessage({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setRaising(false);
+    }
+  };
 
 
   const handleCopy = () => {
@@ -68,7 +94,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
         </h3>
         <p className="text-xs text-brand-body max-w-md mt-1.5 leading-relaxed">
           The Recruiter reads the approved requisitions from <code className="text-brand-headline font-mono text-[11px]">docs/team-plan.json</code>,
-          matches skill packs, dynamically resolves model tiers (Handbook 22.4), restricts tool permissions to least privilege,
+          matches skill packs, picks a model for each role, restricts tool permissions to least privilege,
           derives token caps with a 20% rework buffer, and registers Gate 2.
         </p>
 
@@ -205,7 +231,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
               <div>
                 <span className="font-bold text-brand-headline block">Project Reporting Hierarchy</span>
                 <span className="text-[11px] text-brand-body">
-                  Specialist and engineering agents report to Tech Lead per Handbook 2.1 org structure.
+                  Specialist and engineering agents report to the Tech Lead.
                 </span>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-brand-card border border-brand-border font-bold">
@@ -308,7 +334,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                         : "Gate 2: Staffing Plan & Token Budget Sign-off"}
                     </h4>
                     <span className="text-[11px] text-brand-body">
-                      Handbook Chapter 2.7.5 Step 17 • Prerequisite to Stage 5 (Scrum Master & Implementation)
+                      Required before Stage 5 (Scrum Master and build)
                     </span>
                   </div>
                 </div>
@@ -375,7 +401,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-xs text-brand-headline flex items-center gap-1.5">
                     <DollarSign className="w-4 h-4 text-emerald-500" />
-                    <span>Budget Guard & Recomputed Token Ledger (Step 16)</span>
+                    <span>Token budget</span>
                   </span>
                   <span
                     className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
@@ -423,6 +449,57 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                 <p className="text-[11px] text-brand-body/80 leading-relaxed font-mono">
                   {budgetGuard.message}
                 </p>
+
+                {onRaiseBudget && (
+                  <div className="pt-2 border-t border-brand-border space-y-2">
+                    <span className="text-[11px] font-semibold text-brand-headline block">Raise the budget</span>
+                    <p className="text-[11px] text-brand-body leading-relaxed">
+                      Planning up to readiness usually takes 100,000 to 500,000 tokens; building the product takes much more
+                      (about 50,000 to 250,000 tokens per story).
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {suggestions.map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          disabled={raising}
+                          onClick={() => handleRaise(v)}
+                          className="px-2.5 py-1 rounded-md border border-brand-border bg-brand-subtle hover:bg-brand-card text-[11px] font-mono text-brand-headline cursor-pointer disabled:opacity-50"
+                        >
+                          {v.toLocaleString()}
+                        </button>
+                      ))}
+                      <input
+                        aria-label="New token limit"
+                        value={newLimit}
+                        onChange={(e) => setNewLimit(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && limitValid && handleRaise(Math.round(limitValue))}
+                        placeholder="Other amount"
+                        inputMode="numeric"
+                        className="w-36 rounded-md border border-brand-border bg-brand-card px-2 py-1 text-xs font-mono text-brand-headline focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRaise(Math.round(limitValue))}
+                        disabled={!limitValid || raising}
+                        className="px-3 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {raising && <Loader2 className="w-3 h-3 animate-spin" />}
+                        Set limit
+                      </button>
+                    </div>
+                    {newLimit && !limitValid && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                        Enter more than the {spent.toLocaleString()} tokens already used.
+                      </p>
+                    )}
+                    {raiseMessage && (
+                      <p className={`text-[11px] ${raiseMessage.ok ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-300"}`}>
+                        {raiseMessage.text}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -432,7 +509,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
         {activeTab === "routing" && (
           <div className="space-y-3">
             <div className="p-3 rounded-xl bg-brand-subtle border border-brand-border text-xs">
-              <span className="font-bold text-brand-headline block">Handbook 22.4 Dynamic Model Routing</span>
+              <span className="font-bold text-brand-headline block">Model routing</span>
               <span className="text-[11px] text-brand-body">
                 Roles are mapped to risk tiers. Live endpoint GET /models is polled to resolve the best available model.
                 Any fallback or downgrade is recorded with timestamp and reason.

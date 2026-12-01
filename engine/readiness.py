@@ -131,8 +131,10 @@ def compute_traceability_matrix(
         for fid in all_fids:
             features.append({"id": fid, "title": fid, "must_have": True, "acs": []})
 
-    # 2. Parse Journeys J-###
-    journeys = sorted(list(set(re.findall(r"\b(J-\d{2,4})\b", prd_text + "\n" + app_flow_text))))
+    # 2. Parse Journeys J-### (the Designer numbers them J-1, J-2: one digit counts too)
+    journeys = sorted(set(re.findall(r"\b(J-\d{1,4})\b", prd_text + "\n" + app_flow_text)),
+                      key=lambda j: int(j.split("-")[1]))
+    journey_features = journey_feature_map(app_flow_text)
 
     # 3. Parse APIs API-###
     apis = sorted(list(set(re.findall(r"\b(API-\d{2,4})\b", arch_text + "\n" + openapi_text))))
@@ -174,7 +176,9 @@ def compute_traceability_matrix(
         st_ids = covered_features.get(fid, [])
 
         # Associated journeys (linkage via text or convention)
-        j_links = [j for j in journeys if j.endswith(fid.replace("F-", ""))] or (journeys[:1] if journeys else [])
+        # The journey that names this feature in its heading or steps; else the one with the same number.
+        j_links = [j for j, fids in journey_features.items() if fid in fids] or \
+            [j for j in journeys if int(j.split("-")[1]) == int(fid.split("-")[1])]
         api_links = [api for api in apis if any(api in s.get("refs", {}).get("api", []) for s in stories if fid in s.get("refs", {}).get("features", []))]
         tbl_links = [tbl for tbl in tables if any(tbl in s.get("refs", {}).get("tables", []) for s in stories if fid in s.get("refs", {}).get("features", []))]
 
@@ -279,6 +283,68 @@ def _parse_verdict(raw: str) -> Tuple[Optional[str], List[str], List[str]]:
     return None, [], []
 
 
+def _gaps_from_markdown(raw: str) -> List[str]:
+    """
+    The gaps the Tech Lead listed in its review's "Gaps" table, for an answer whose closing JSON block left the
+    list empty (the screen then showed one placeholder gap instead of the real ones).
+    """
+    m = re.search(r"^#+\s*(?:\d+\.\s*)?Gaps\b[^\n]*\n(.*?)(?=^#+\s|\Z)", raw or "", re.M | re.S | re.I)
+    if not m:
+        return []
+    gaps: List[str] = []
+    for line in m.group(1).splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 2 or set("".join(cells)) <= set("-: ") or re.match(r"(?i)gap|#|missing", cells[0] + cells[1]):
+            continue
+        if re.fullmatch(r"\d+\.?", cells[0]):
+            cells = cells[1:]
+        item = re.sub(r"\*\*|`", "", cells[0]).strip()
+        blocks = re.sub(r"\*\*|`", "", cells[1]).strip() if len(cells) > 1 else ""
+        if item and not re.match(r"(?i)none\b", item):
+            gaps.append((item + (f" Blocks: {blocks}" if blocks else ""))[:600])
+    return gaps
+
+
+# Which stage owns a gap, from the words the Tech Lead uses for it. A gap may belong to several stages.
+_GAP_OWNERS = [
+    ("designer", r"\bjourney|\bJ-\d|J-###|app[- ]flow|\bscreen|\bS-\d|design brief|\bUI\b|\bUX\b|navigation|keyboard|palette|contrast"),
+    ("architect", r"\btable|\bTBL-|TBL-###|\bschema|data model|\bendpoint|\bAPI-\d|API-###|openapi|\bADR-|architecture"),
+    ("scrum", r"\bstor(?:y|ies)\b|\bST-\d|ST-###|backlog|story points|\bowner\b|depend|walking skeleton"),
+]
+
+
+def journey_feature_map(app_flow_text: str) -> Dict[str, List[str]]:
+    """J- id -> the F- ids its block in docs/app-flow.md cites ("### J-1: ... covers [F-001 / FR-001]")."""
+    out: Dict[str, List[str]] = {}
+    for block in re.split(r"(?=^###\s*J-\d+)", app_flow_text or "", flags=re.M):
+        m = re.match(r"###\s*(J-\d+)", block)
+        if m:
+            out.setdefault(m.group(1), [])
+            out[m.group(1)] += [f for f in dict.fromkeys(re.findall(r"\bF-\d+\b", block)) if f not in out[m.group(1)]]
+    return out
+
+
+def journeys_cover_features(prd_text: str, app_flow_text: str) -> bool:
+    """True when every Must-have feature of the PRD has a journey in the app flow (so a journey gap is a misread)."""
+    fids = list(dict.fromkeys(re.findall(r"###\s*(?:Feature\s+)?(F-\d+):", prd_text or "")))
+    covered = {f for fs in journey_feature_map(app_flow_text).values() for f in fs}
+    return bool(fids) and all(f in covered for f in fids)
+
+
+def route_gaps(gaps: List[str]) -> Dict[str, List[str]]:
+    """
+    Sends each readiness gap to the stage that owns it: designer, architect (code-written tables and links), scrum,
+    or client when it is about the requirements themselves (acceptance criteria, the PRD, an open question), which
+    only the client can settle at a gate.
+    """
+    routed: Dict[str, List[str]] = {"designer": [], "architect": [], "scrum": [], "client": []}
+    for gap in gaps or []:
+        owners = [stage for stage, pattern in _GAP_OWNERS if re.search(pattern, gap, re.I)]
+        for stage in owners or ["client"]:
+            routed[stage].append(gap)
+    return routed
+
+
 def _matrix_markdown(matrix: Dict[str, Any], verdict: str, gaps: List[str], contradictions: List[str]) -> str:
     """The orchestrator's traceability table, written by code under the Tech Lead's text."""
     lines = ["## Orchestrator traceability (computed by code)", "",
@@ -361,14 +427,42 @@ def run_readiness_review(
         f"- {st.get('id')} [{st.get('role')}, {st.get('points')} pts] {st.get('title')} | "
         f"refs {json.dumps(st.get('refs', {}), separators=(',', ':'))} | after {st.get('depends_on', [])}"
         for st in backlog_data.get("stories", [])[:30])
+    # The schema and the API contract as compact lists: without them the Tech Lead saw only the start of the PRD
+    # and the architecture, and reported the tables and endpoints as "missing" although both documents exist.
+    contract_digest = ""
+    try:
+        try:
+            from architect import api_traceability_sections
+        except ImportError:
+            from engine.architect import api_traceability_sections
+        api_table, trace_table = api_traceability_sections(docs_dir)
+        contract_digest = (api_table + "\n\n" + trace_table).strip()[:3000]
+    except Exception as e:
+        logger.warning(f"Readiness review: could not summarise the schema and API: {e}")
+    # Journeys and acceptance criteria as short lists: the PRD digest above is cut before the features, so the
+    # Tech Lead otherwise reported every AC and journey as missing.
+    journey_digest = "\n".join(f"- {j}: covers {', '.join(f) or '(no feature named)'}"
+                               for j, f in journey_feature_map(app_flow_text).items()) or "(none in docs/app-flow.md)"
+    ac_rows = re.finditer(r"\|\s*(AC-\d+)\s*\|\s*([^|\n]+)\|", prd_text)
+    ac_digest = "\n".join("- " + m.group(1) + ": " + " ".join(m.group(2).split())[:150] for m in ac_rows) or "(none)"
     prompt = f"""Conduct the pre-build readiness review for project '{session_id}'.
 
 INPUT DIGESTS:
 1. PRD Core:
-{prd_text[:3000]}
+{prd_text[:2500]}
 
 2. Architecture Overview & ADRs:
-{arch_text[:3000]}
+{arch_text[:2000]}
+
+2b. Database tables and API endpoints (summarised from docs/schema.md and docs/openapi.yaml, which exist in full
+with every column, constraint, request and response; do not report them as missing, only something they lack):
+{contract_digest or "(not available)"}
+
+2c. User journeys (docs/app-flow.md):
+{journey_digest}
+
+2d. Acceptance criteria (docs/prd.md):
+{ac_digest[:2000]}
 
 3. Backlog Stories:
 {stories_digest}
@@ -397,6 +491,8 @@ End with the JSON block: {{"verdict": "...", "gaps": ["..."], "contradictions": 
             force_model=force_model
         )
         verdict, llm_gaps, llm_contradictions = _parse_verdict(raw_resp)
+        if verdict == "not_ready" and not llm_gaps:
+            llm_gaps = _gaps_from_markdown(raw_resp)
         if verdict:
             break
 
@@ -590,6 +686,6 @@ def enforce_readiness_server_side(session_id: str, db_path: Optional[str] = None
                 "status": status_name,
                 "verdict": state.get("verdict", "not_ready"),
                 "reasons": reasons,
-                "rule": "Handbook 10.1.4 & 2.7.6 step 19b: No code is written before the Tech Lead's readiness review says ready."
+                "rule": "No code is written before the Tech Lead's readiness review says ready."
             }
         )

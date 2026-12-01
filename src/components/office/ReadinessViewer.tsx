@@ -21,6 +21,13 @@ interface ReadinessViewerProps {
   onProceedToBuild?: () => void;
   /** Opens the Scrum Master, whose backlog this review needs first. */
   onOpenBacklog?: () => void;
+  /** Sends each gap back to the stage that owns it, re-runs those stages, then reviews again. */
+  onResolveGaps?: () => void;
+  isResolvingGaps?: boolean;
+  /** Gate 2 (staffing and budget) approved by the client: the review is refused until then. */
+  gate2Approved?: boolean;
+  /** Opens the Recruiter's desk, where Gate 2 is approved. */
+  onOpenGate2?: () => void;
 }
 
 export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
@@ -31,6 +38,10 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
   canStartReview = false,
   onProceedToBuild,
   onOpenBacklog,
+  onResolveGaps,
+  isResolvingGaps = false,
+  gate2Approved = true,
+  onOpenGate2,
 }) => {
   const [activeTab, setActiveTab] = useState<"summary" | "matrix" | "gaps" | "markdown">("summary");
   const [copied, setCopied] = useState(false);
@@ -57,10 +68,10 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
           <ShieldCheck className="w-7 h-7" />
         </div>
         <h3 className="text-base font-bold text-brand-headline">
-          Tech Lead Pre-Build Readiness Review (Stage 5 Step 19b)
+          Tech Lead Pre-Build Readiness Review
         </h3>
         <p className="text-xs text-brand-body max-w-md mt-1.5 leading-relaxed">
-          Handbook Section 10.1.4: No code is written before the Tech Lead's readiness review says ready.
+          No code is written before the Tech Lead's readiness review says ready.
           The review validates complete traceability (Feature &rarr; Journey &rarr; Endpoint &rarr; Table &rarr; Story &rarr; Test),
           identifies missing specifications, and ensures zero architectural contradictions.
         </p>
@@ -85,7 +96,27 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
           </div>
         )}
 
-        {canStartReview && onExecuteReview && (
+        {canStartReview && !gate2Approved && (
+          <div className="mt-5 max-w-md rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs text-brand-body">
+            <p className="font-semibold text-amber-700 dark:text-amber-400">Waiting on Gate 2</p>
+            <p className="mt-1">
+              The review starts once you approve Gate 2 (the hired team and the token budget) at the Recruiter's desk.
+              If the Recruiter has not hired the team yet, run that first.
+            </p>
+            {onOpenGate2 && (
+              <button
+                type="button"
+                onClick={onOpenGate2}
+                className="mt-3 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-medium flex items-center gap-1.5 mx-auto cursor-pointer"
+              >
+                <span>Open the Recruiter for Gate 2</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {canStartReview && gate2Approved && onExecuteReview && (
           <button
             type="button"
             onClick={onExecuteReview}
@@ -225,6 +256,18 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
             </button>
           )}
 
+          {!isReady && !isInvalidated && gaps.length > 0 && onResolveGaps && (
+            <button
+              onClick={onResolveGaps}
+              disabled={isResolvingGaps || isExecutingReview}
+              title="Sends each gap back to the stage that owns it (Designer, Architect links, Scrum backlog), runs those stages again, then has the Tech Lead review again. Gaps about the requirements themselves are left for you."
+              className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-medium flex items-center gap-1.5 shadow-xs transition-all disabled:opacity-60"
+            >
+              {isResolvingGaps ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              <span>{isResolvingGaps ? "Resolving gaps..." : "Resolve gaps automatically"}</span>
+            </button>
+          )}
+
           {isReady && onProceedToBuild && (
             <button
               onClick={onProceedToBuild}
@@ -283,7 +326,7 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
         {activeTab === "matrix" && (
           <div className="rounded-xl border border-brand-border bg-brand-card overflow-hidden">
             <div className="p-3 bg-brand-surface border-b border-brand-border text-xs text-brand-muted font-medium flex items-center justify-between">
-              <span>Handbook Appendix A.9 Traceability Matrix (F &rarr; J &rarr; API &rarr; TBL &rarr; ST &rarr; Test)</span>
+              <span>Traceability Matrix (F &rarr; J &rarr; API &rarr; TBL &rarr; ST &rarr; Test)</span>
               <span>{matrix.length} Feature Chains</span>
             </div>
             <table className="w-full text-left text-xs">

@@ -34,6 +34,12 @@ except ImportError:
         sys.path.append(os.path.dirname(os.path.abspath(__file__)))
         from llm_client import default_llm_client, query_llm, query_llm_with_meta, GroqKeyMissingError, load_pricing_config, OLLAMA_DEFAULT_MODEL
 
+# Compact discovery log for prompts (one line per turn, client answers in full)
+try:
+    from requirements_parser import discovery_lines
+except ImportError:
+    from engine.requirements_parser import discovery_lines
+
 # Import Specialist Skill Registry
 try:
     from skill_registry import (
@@ -316,8 +322,8 @@ CLIENT INTAKE:
 - Target Timeline: {intake_data.get('timeline', 'N/A')}
 - Budget & Monthly Running Cost: {intake_data.get('budget', 'N/A')}
 
-FULL Q&A LOG (Q-### Source Citations):
-{json.dumps(qa_log, indent=2)}
+FULL Q&A LOG (Q-### Source Citations; client answers in full, BA questions shortened):
+{discovery_lines(qa_log)}
 
 You MUST structure the document with these exact sections:
 # 1. Problem Statement
@@ -889,8 +895,8 @@ CURRENT DISCOVERY STATUS:
 - Checklist Missing: {checklist_missing}
 - Round: {current_round} of 6
 
-QA HISTORY SO FAR:
-{json.dumps(qa_log, indent=2)}
+QA HISTORY SO FAR (every client answer in full; earlier BA questions shortened, the last two in full):
+{discovery_lines(qa_log, question_chars=200, short_question_chars=400, full_recent=2)}
 
 CLIENT'S NEW RESPONSE:
 "{client_answer}"
@@ -1929,6 +1935,69 @@ def start_readiness_review_endpoint(session_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/readiness/resolve/{session_id}")
+def resolve_readiness_gaps_endpoint(session_id: str):
+    """
+    "Resolve gaps automatically": each gap of the last readiness review goes back to the stage that owns it. The
+    Architect's code-written tables and links are rebuilt (no model call), the Designer and the Scrum Master run
+    again, and the Tech Lead reviews again. Gaps about the requirements themselves are listed for the client
+    instead: only a gate decision can settle them.
+    """
+    try:
+        from readiness import route_gaps, _gaps_from_markdown
+        from architect import refresh_code_sections
+    except ImportError:
+        from engine.readiness import route_gaps, _gaps_from_markdown
+        from engine.architect import refresh_code_sections
+    validate_session_id(session_id)
+    enforce_gate2_server_side(session_id)
+    docs_dir = os.path.join(DATA_PROJECTS_DIR, session_id, "docs")
+    state = get_readiness_state(session_id) or {}
+    gaps = [g for g in (state.get("gaps") or []) if "without naming a gap" not in g]
+    review_path = os.path.join(docs_dir, "readiness.md")
+    if not gaps and os.path.exists(review_path):
+        gaps = _gaps_from_markdown(open(review_path, encoding="utf-8").read())
+    if not gaps:
+        if state.get("verdict") == "ready":
+            # Pressed on a screen that had not caught up with a newer review: there is nothing to do.
+            return {"session_id": session_id, "routed": {}, "steps": [], "needs_client": [], "verdict": "ready",
+                    "remaining_gaps": [], "message": "Nothing to resolve: the last review already says ready."}
+        raise HTTPException(status_code=409, detail="The last readiness review lists no gap to resolve. Run the review again.")
+    routed = route_gaps(gaps)
+    steps: List[Dict[str, Any]] = []
+
+    def stage(kind: str, label: str) -> None:
+        try:
+            office_jobs.run_stage_now(kind, session_id)
+        except HTTPException as e:
+            raise HTTPException(status_code=e.status_code, detail=f"{label} failed while resolving the gaps: {e.detail}")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"{label} failed while resolving the gaps: {type(e).__name__}: {e}")
+        steps.append({"stage": kind, "action": label})
+
+    if routed["architect"] or routed["scrum"]:
+        changed = refresh_code_sections(docs_dir)
+        steps.append({"stage": "architect", "action": "Rebuilt the architecture's feature, endpoint and table links "
+                                                      "from the schema and the API (no model call)", "changed": changed})
+    if routed["designer"]:
+        try:
+            from readiness import journeys_cover_features
+        except ImportError:
+            from engine.readiness import journeys_cover_features
+        read_doc = lambda n: open(os.path.join(docs_dir, n), encoding="utf-8").read() if os.path.exists(os.path.join(docs_dir, n)) else ""
+        if journeys_cover_features(read_doc("prd.md"), read_doc("app-flow.md")):
+            # Every feature already has its journey: the gap was a misread, and redoing the design costs tokens.
+            steps.append({"stage": "designer", "action": "Skipped the Designer: every feature already has a user journey"})
+        else:
+            stage("designer", "The Designer redid the screens and user journeys")
+    if routed["designer"] or routed["architect"] or routed["scrum"]:
+        stage("scrum", "The Scrum Master rewrote the backlog with the updated links")
+    stage("readiness", "The Tech Lead reviewed readiness again")
+    after = get_readiness_state(session_id) or {}
+    return {"session_id": session_id, "routed": routed, "steps": steps, "needs_client": routed["client"],
+            "verdict": after.get("verdict"), "remaining_gaps": after.get("gaps") or []}
+
+
 @app.get("/readiness/{session_id}")
 def get_readiness_status_endpoint(session_id: str):
     """
@@ -2100,7 +2169,7 @@ def start_build_stage_endpoint(session_id: str):
     enforce_readiness_server_side(session_id)
     if not office_devops.get_allowlist(session_id).get("approved"):
         raise HTTPException(status_code=403, detail={"error": "ALLOWLIST_NOT_APPROVED",
-                                                     "rule": "Handbook 23.4.1: the command allowlist is approved by the client."})
+                                                     "rule": "The client must approve the command allowlist first."})
     guard = check_budget_guard(session_id)
     if guard.get("pause_100"):
         raise HTTPException(status_code=402, detail=guard["message"])
@@ -2126,9 +2195,15 @@ def get_build_daily_report(session_id: str):
 
 
 @app.get("/events/{session_id}")
-def get_events_endpoint(session_id: str, after: int = 0, limit: int = 500, task_id: Optional[str] = None):
+def get_events_endpoint(session_id: str, after: int = 0, limit: int = 500, task_id: Optional[str] = None,
+                        tail: int = 0):
+    """Events after `after` (oldest first); with `tail`, only the latest `tail` events (still oldest first)."""
     _require_project(session_id)
-    return {"session_id": session_id, "events": office_events.list_events(session_id, after, task_id=task_id, limit=limit)}
+    if tail > 0:
+        events = office_events.list_events(session_id, after, task_id=task_id, limit=min(tail, 500), newest=True)
+    else:
+        events = office_events.list_events(session_id, after, task_id=task_id, limit=limit)
+    return {"session_id": session_id, "events": events}
 
 
 @app.get("/preview/{session_id}")
@@ -2246,6 +2321,7 @@ _STAGE_ROUTES = {
     "recruiter": "/recruiter/hire/{session_id}",
     "scrum": "/scrum/start/{session_id}",
     "readiness": "/readiness/{session_id}",
+    "resolve_gaps": "/readiness/resolve/{session_id}",
 }
 office_jobs.register_from_routes(app, _STAGE_ROUTES)
 # Every stage router is attached above; say loudly if one is missing instead of failing on a click.
@@ -2273,9 +2349,25 @@ def get_job_endpoint(kind: str, session_id: str):
     return office_jobs.status(session_id, kind)
 
 
+def resume_interrupted_stages() -> List[str]:
+    """Stages cut off by the last engine stop continue on their own (config/model_router.json "auto_resume")."""
+    cfg = default_llm_client.router.get("auto_resume") or {}
+    if not cfg.get("enabled", True):
+        return []
+    try:
+        return office_jobs.resume_interrupted(list(cfg.get("stages", ["pm", "architect"])),
+                                              float(cfg.get("max_age_hours", 24)))
+    except Exception as e:  # resuming is a convenience; it must never stop the engine from starting
+        logger.warning(f"Could not resume interrupted stages: {e}")
+        return []
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("ENGINE_PORT", 8765))
     logger.info(f"Starting Autonoma Python Engine on http://127.0.0.1:{port}")
+    resumed = resume_interrupted_stages()
+    if resumed:
+        logger.info(f"Resumed after restart: {resumed}")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
 
 

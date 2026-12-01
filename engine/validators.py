@@ -668,6 +668,25 @@ def validate_prd_pre_judge(
 # SCHEMA DDL CODE VALIDATOR (Handbook 2.7.4 Step 12, Appendix A.6)
 # ==============================================================================
 
+def extract_schema_ddl(schema_text: str) -> str:
+    """
+    The executable SQL of docs/schema.md: its sql code blocks, or else its CREATE / PRAGMA / ALTER statements.
+    The Architect's schema check runs exactly this, and the build's generated migration applies it.
+    """
+    sql_blocks = re.findall(r"```(?:sql|sqlite)?\s*\n(.*?)\n```", schema_text or "", re.DOTALL | re.IGNORECASE)
+    if sql_blocks:
+        return "\n\n".join(sql_blocks).strip()
+    ddl_statements = []
+    for stmt in (schema_text or "").split(";"):
+        s_clean = stmt.strip()
+        if not s_clean:
+            continue
+        if any(s_clean.upper().startswith(kw) for kw in ["CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX",
+                                                            "CREATE TRIGGER", "CREATE VIEW", "PRAGMA", "ALTER TABLE"]):
+            ddl_statements.append(s_clean + ";")
+    return "\n".join(ddl_statements).strip()
+
+
 def validate_schema_ddl(schema_text: str) -> Tuple[bool, List[str], List[str]]:
     """
     Code validates SQL DDL by executing it directly in an in-memory SQLite database.
@@ -680,20 +699,7 @@ def validate_schema_ddl(schema_text: str) -> Tuple[bool, List[str], List[str]]:
     if not schema_text or len(schema_text) < 50:
         return False, ["Schema document is empty or too short"], []
 
-    # Extract SQL code blocks or CREATE TABLE statements
-    sql_blocks = re.findall(r"```(?:sql|sqlite)?\s*\n(.*?)\n```", schema_text, re.DOTALL | re.IGNORECASE)
-    if sql_blocks:
-        full_ddl = "\n\n".join(sql_blocks).strip()
-    else:
-        # Filter to only executable SQL DDL
-        ddl_statements = []
-        for stmt in schema_text.split(";"):
-            s_clean = stmt.strip()
-            if not s_clean:
-                continue
-            if any(s_clean.upper().startswith(kw) for kw in ["CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX", "CREATE TRIGGER", "CREATE VIEW", "PRAGMA", "ALTER TABLE"]):
-                ddl_statements.append(s_clean + ";")
-        full_ddl = "\n".join(ddl_statements).strip()
+    full_ddl = extract_schema_ddl(schema_text)
 
     if not full_ddl:
         return False, ["No executable SQL DDL statements (CREATE TABLE / INDEX) found in schema.md"], []

@@ -50,7 +50,7 @@ STACK_ALLOWLISTS: Dict[str, Dict[str, str]] = {
         "install": "npm ci",
         "lint": "npm run lint --if-present",
         "typecheck": "npx tsc --noEmit",
-        "test": "npm test --silent",
+        "test": "npm test",  # not --silent: it hid errors such as "no package.json" from the developer
         "build": "npm run build --if-present",
         "seed": "npm run seed --if-present",
         "preview": "npm start",
@@ -168,14 +168,38 @@ def run_ci(sandbox: Sandbox) -> Dict[str, Any]:
     return {"green": green, "steps": steps, "reason": reason, "at": _now()}
 
 
-def ci_feedback(ci: Dict[str, Any]) -> str:
+def _empty_failure_hint(step: Dict[str, Any], repo: Optional[str]) -> str:
+    """What to check when a CI step failed without printing anything (the developer otherwise works blind)."""
+    if not repo or not os.path.isdir(repo):
+        return "the command printed nothing; check that the files it needs exist"
+    top = sorted(f for f in os.listdir(repo) if not f.startswith("."))
+    missing = []
+    cmd = str(step.get("command", ""))
+    if cmd.startswith(("npm", "npx")):
+        missing += [f for f in ("package.json",) if f not in top]
+        if "node_modules" not in top:
+            missing.append("node_modules (packages are not installed; the sandbox has no network unless the client "
+                           "approved it, so use only Node's built-in modules such as node:test, node:http and node:assert)")
+    if cmd.startswith("python") and "tests" not in top:
+        missing.append("tests/")
+    return ("the command printed nothing. " + (f"Missing: {'; '.join(missing)}. " if missing else "") +
+            f"Repository top level: {', '.join(top[:20]) or '(empty)'}")
+
+
+def ci_feedback(ci: Dict[str, Any], repo: Optional[str] = None) -> str:
     lines = [f"CI is RED: {ci['reason']}"]
     for s in ci["steps"]:
         lines.append(f"- {s['command_id']} ({s['command']}): exit {s['exit_code']}")
         if not s["ok"]:
+            found = False
+            if s.get("hint"):
+                lines.append(f"  hint: {s['hint']}")
             for k in ("failing_tests", "first_error"):
                 if s.get(k):
+                    found = True
                     lines.append(f"  {k}: {s[k] if isinstance(s[k], str) else ', '.join(s[k])}")
+            if not found and not s.get("hint") and not str(s.get("output", "") or "").strip():
+                lines.append(f"  hint: {_empty_failure_hint(s, repo)}")
     return "\n".join(lines)
 
 

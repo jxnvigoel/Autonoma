@@ -325,7 +325,7 @@ export const PRDViewer: React.FC<PRDViewerProps> = ({
         <div className="p-4 rounded-xl bg-brand-subtle/70 border border-brand-border space-y-2 text-xs">
           <div className="flex items-center gap-2 font-bold text-brand-headline">
             <Calculator className="w-4 h-4 text-purple-500" />
-            <span>Handbook Section 5.1.6 Estimation Formula</span>
+            <span>Estimation formula</span>
           </div>
           <code className="block p-2 rounded-lg bg-brand-card text-[11px] font-mono text-brand-accent border border-brand-border/60">
             {estimateData.formula}
@@ -380,7 +380,7 @@ export const PRDViewer: React.FC<PRDViewerProps> = ({
                 {/* Rework Buffer Row */}
                 <tr className="bg-purple-500/5 font-medium">
                   <td className="px-3 py-2.5 text-purple-700 dark:text-purple-300" colSpan={3}>
-                    +20% Rework Buffer (Handbook 5.1.6)
+                    +20% Rework Buffer
                   </td>
                   <td className="px-3 py-2.5 font-mono font-bold text-purple-700 dark:text-purple-300">
                     +{estimateData.rework_buffer_tokens.toLocaleString()}

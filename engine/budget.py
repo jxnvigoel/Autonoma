@@ -269,14 +269,15 @@ def check_budget_guard(
     if pause_100:
         guard_status = "paused"
         guard_message = (
-            f"BUDGET EXHAUSTED: 100% budget reached ({spent_tokens:,} / {token_limit:,} tokens). "
-            f"Project execution paused until client raises the budget (Handbook 26.4)."
+            f"Budget used up: {spent_tokens:,} of {token_limit:,} tokens ({max_percent:.1f}%). "
+            f"The agents are paused until the budget is raised."
         )
     elif warn_80:
         guard_status = "warning"
         guard_message = (
-            f"BUDGET WARNING: 80% budget threshold reached ({spent_tokens:,} / {token_limit:,} tokens, {token_percent:.1f}%). "
-            f"Client notified of approach to limit (Handbook 26.4)."
+            f"Budget warning: {max_percent:.1f}% used ({spent_tokens:,} of {token_limit:,} tokens), past the 80% "
+            f"warning line. Raise the budget before the next stage if it needs more than the "
+            f"{max(token_limit - spent_tokens, 0):,} tokens left."
         )
     else:
         guard_status = "ok"

@@ -43,8 +43,10 @@ import {
   apiApproveGate2,
   apiRequestGate2Changes,
   apiGetBudgetStatus,
+  apiRaiseBudget,
   apiStartScrumStage,
   apiStartReadinessReview,
+  apiResolveReadinessGaps,
   JobKind,
   clearConversation as apiClearConversation,
   sendChatMessage as apiSendChatMessage,
@@ -106,6 +108,8 @@ interface ConversationContextType {
   hiredAgents: AgentProfile[];
   gate2State: Gate2State | null;
   budgetGuard: BudgetGuardStatus | null;
+  /** The client sets a new token limit for the project; returns the updated guard. */
+  raiseBudget: (tokens: number) => Promise<BudgetGuardStatus>;
   isHrGenerating: boolean;
   isRecruiterGenerating: boolean;
   isGate2Approving: boolean;
@@ -114,9 +118,11 @@ interface ConversationContextType {
   isFeasibilityRunning: boolean;
   isScrumGenerating: boolean;
   isReadinessGenerating: boolean;
+  isResolvingGaps: boolean;
   stageDataVersion: number;
   generateBacklog: (targetSessionId?: string) => Promise<void>;
   runReadinessReview: (targetSessionId?: string) => Promise<void>;
+  resolveReadinessGaps: (targetSessionId?: string) => Promise<void>;
 
   // Virtual Office State
   officeStatus: OfficeStatusResponse | null;
@@ -143,7 +149,7 @@ interface ConversationContextType {
   generateDesignerArtifacts: (targetSessionId?: string) => Promise<void>;
   approveGate1: (notes?: string, acceptKnownIssues?: boolean) => Promise<void>;
   gate1Refusal: { summary: string; unsupportedClaims: { section?: string; text?: string; reason?: string }[] } | null;
-  requestGate1Changes: (feedback: string) => Promise<void>;
+  requestGate1Changes: (feedback: string, reopenApproved?: boolean) => Promise<void>;
   runFeasibility: (targetSessionId?: string) => Promise<void>;
   fetchStage4Session: (targetSessionId?: string) => Promise<void>;
   generateHrPlan: (targetSessionId?: string) => Promise<void>;
@@ -219,6 +225,7 @@ export const ConversationProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isFeasibilityRunning, setIsFeasibilityRunning] = useState<boolean>(false);
   const [isScrumGenerating, setIsScrumGenerating] = useState<boolean>(false);
   const [isReadinessGenerating, setIsReadinessGenerating] = useState<boolean>(false);
+  const [isResolvingGaps, setIsResolvingGaps] = useState<boolean>(false);
   // Bumped when a stage finishes, so screens that load their own data (backlog, readiness) reload it.
   const [stageDataVersion, setStageDataVersion] = useState<number>(0);
 
@@ -365,6 +372,7 @@ export const ConversationProvider: React.FC<{ children: React.ReactNode }> = ({
     setIsRecruiterGenerating(false);
     setIsScrumGenerating(false);
     setIsReadinessGenerating(false);
+    setIsResolvingGaps(false);
   };
 
   const selectSession = useCallback(
@@ -760,16 +768,39 @@ export const ConversationProvider: React.FC<{ children: React.ReactNode }> = ({
     [sessionId, refreshOfficeStatus]
   );
 
+  const raiseBudget = useCallback(
+    async (tokens: number) => {
+      if (!sessionId) throw new Error("No project is open.");
+      const guard = await apiRaiseBudget(sessionId, { tokens: Math.round(tokens) });
+      setBudgetGuard(guard);
+      return guard;
+    },
+    [sessionId]
+  );
+
   const requestGate1Changes = useCallback(
-    async (feedback: string) => {
+    async (feedback: string, reopenApproved = false) => {
       if (!sessionId) return;
       setError(null);
       try {
-        await apiRequestGate1Changes(sessionId, feedback);
+        await apiRequestGate1Changes(sessionId, feedback, reopenApproved);
         // The engine archived the reviewed PRD and started the PM rewrite; follow it.
         setPrdContent(null);
         setEstimateData(null);
         setGate1Refusal(null);
+        if (reopenApproved) {
+          // The approved plan was superseded: everything after Gate 1 starts again from the new PRD.
+          setArchitectureContent(null);
+          setSchemaContent(null);
+          setOpenapiContent(null);
+          setArchitectState(null);
+          setAppFlowContent(null);
+          setDesignBriefContent(null);
+          setDesignerState(null);
+          setTeamPlanData(null);
+          setStaffingReportContent(null);
+          setStageDataVersion((v) => v + 1);
+        }
         await refreshOfficeStatus(sessionId);
         startPm(sessionId, true).catch(() => undefined); // errors are shown by startPm
       } catch (err: unknown) {
@@ -929,6 +960,27 @@ export const ConversationProvider: React.FC<{ children: React.ReactNode }> = ({
     [sessionId, refreshOfficeStatus]
   );
 
+  const resolveReadinessGaps = useCallback(
+    async (targetSessionId?: string, attach = false) => {
+      const target = targetSessionId || sessionId;
+      if (!target) return;
+      setIsResolvingGaps(true);
+      setError(null);
+      try {
+        await apiResolveReadinessGaps(target, attach);
+        if (!isCurrent(target)) return;
+        setStageDataVersion((v) => v + 1);
+        await refreshOfficeStatus(target);
+      } catch (err: unknown) {
+        if (!isCurrent(target)) return;
+        throw err;
+      } finally {
+        if (isCurrent(target)) setIsResolvingGaps(false);
+      }
+    },
+    [sessionId, refreshOfficeStatus]
+  );
+
   // Re-attach to stages still running on the engine (after coming back to a project, closing a
   // panel, or a stage started from another window). The office status lists running jobs; any
   // stage this screen is not already waiting on is attached to without starting anything.
@@ -941,6 +993,7 @@ export const ConversationProvider: React.FC<{ children: React.ReactNode }> = ({
     recruiter: isRecruiterGenerating,
     scrum: isScrumGenerating,
     readiness: isReadinessGenerating,
+    resolve_gaps: isResolvingGaps,
   };
   useEffect(() => {
     const target = officeStatus?.session_id;
@@ -955,6 +1008,7 @@ export const ConversationProvider: React.FC<{ children: React.ReactNode }> = ({
       recruiter: () => executeRecruiterHiring(target, true),
       scrum: () => generateBacklog(target, true),
       readiness: () => runReadinessReview(target, true),
+      resolve_gaps: () => resolveReadinessGaps(target, true),
     };
     for (const kind of running) {
       if (attach[kind] && !stageBusy[kind]) {
@@ -1053,15 +1107,18 @@ export const ConversationProvider: React.FC<{ children: React.ReactNode }> = ({
         hiredAgents,
         gate2State,
         budgetGuard,
+        raiseBudget,
         isHrGenerating,
         isRecruiterGenerating,
         isGate2Approving,
         isFeasibilityRunning,
         isScrumGenerating,
         isReadinessGenerating,
+        isResolvingGaps,
         stageDataVersion,
         generateBacklog,
         runReadinessReview,
+        resolveReadinessGaps,
         officeStatus,
         activeOfficeAgent,
         setActiveOfficeAgent,

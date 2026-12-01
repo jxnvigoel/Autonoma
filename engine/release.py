@@ -113,7 +113,7 @@ def require_gate(session_id: str, gate: int, projects_dir: Optional[str] = None)
     projects_dir = projects_dir or DATA_PROJECTS_DIR
     if not gate_state(session_id, gate, projects_dir).get("approved"):
         raise HTTPException(status_code=403, detail={"error": f"GATE_{gate}_LOCKED", "session_id": session_id,
-                                                     "rule": f"Handbook 2.6: Gate {gate} must be approved by the client first."})
+                                                     "rule": f"Gate {gate} must be approved by the client first."})
 
 
 # ------------------------------------------------------------------ Stage 8: Beta

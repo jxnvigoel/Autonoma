@@ -13,9 +13,11 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   onRefresh,
 }) => {
   const isStarting = !status || status.status === "starting";
+  // On Groq the engine is ready without Ollama (Ollama is then only the fallback).
+  const onCloud = status?.default_provider === "groq" && Boolean(status?.groq_online);
   const isReady =
-    status?.status === "ready" && status.ollama_online && status.model_ready;
-  const isOllamaDown = status && !status.ollama_online && status.status !== "starting";
+    status?.status === "ready" && status.model_ready && (status.ollama_online || onCloud);
+  const isOllamaDown = status && !status.ollama_online && !onCloud && status.status !== "starting";
   const isModelMissing =
     status?.status === "ready" && status.ollama_online && !status.model_ready;
 
@@ -33,7 +35,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
         <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
           <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
           <span>
-            Engine Ready {status.version ? `(v${status.version})` : ""}
+            Engine Ready {onCloud ? "(Groq)" : status.version ? `(v${status.version})` : ""}
           </span>
         </span>
       ) : isModelMissing ? (

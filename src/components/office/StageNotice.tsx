@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, PauseCircle, X } from "lucide-react";
 import { BudgetGuardStatus, JobKind, JobStatus, apiGetBudgetStatus, apiGetJob, apiRaiseBudget } from "../../lib/engine";
 
-const BUDGET_RE = /budget exhausted|budget reached|raises? the budget/i;
+const BUDGET_RE = /budget exhausted|budget reached|budget used up|raises? the budget|budget is raised/i;
 const n = (v: number) => v.toLocaleString("en-US");
 
 /** A practical new limit: well clear of what is already spent, in round numbers. */
@@ -205,10 +205,13 @@ export const StageNotice: React.FC<{
     let alive = true;
     (async () => {
       const jobs = await Promise.all(kinds.map((k) => apiGetJob(k, sessionId).catch(() => null)));
-      const bad = jobs
-        .filter((j): j is JobStatus => !!j && (j.status === "failed" || j.status === "interrupted"))
-        .sort((a, b) => String(b.finished_at || b.started_at || "").localeCompare(String(a.finished_at || a.started_at || "")));
-      if (alive) setFailed(bad[0] || null);
+      const when = (j: JobStatus) => String(j.finished_at || j.started_at || "");
+      // Only the desk's most recent run counts: a failure that a later successful run superseded is not news.
+      const latest = jobs
+        .filter((j): j is JobStatus => !!j && j.status !== "not_started")
+        .sort((a, b) => when(b).localeCompare(when(a)))[0];
+      const bad = latest && (latest.status === "failed" || latest.status === "interrupted") ? latest : null;
+      if (alive) setFailed(bad);
     })();
     return () => {
       alive = false;

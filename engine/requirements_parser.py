@@ -304,6 +304,45 @@ def validate_extracted_requirements_json(
     return len(errors) == 0, errors
 
 
+# The structure the BA's extraction returns (one key per requirements section).
+EXTRACTION_SYSTEM_PROMPT = (
+    "You are the Virtual Office Lead Business Analyst. "
+    "Your task is to analyze the client intake and full interview Q&A log, "
+    "and extract a complete, grounded, structured requirements JSON document. "
+    "CRITICAL RULES (Handbook Chapter 3 & 4):\n"
+    "1. Every extracted item MUST cite its exact supporting source Q-### ID.\n"
+    "2. NEVER cite a turn where the client gave a non-answer (e.g. 'Yes, please proceed').\n"
+    "3. Problem fields ('today', 'core_problem', 'shortcomings') must be substantive sentences describing the real domain workflow.\n"
+    "4. Feature titles and descriptions must be unique and specific to this project.\n"
+    "5. Separate FRs (user actions and workflows) from NFRs (latency, offline, platform, privacy, accessibility).\n"
+    "6. Return ONLY valid JSON with no markdown wrapping or preamble."
+)
+
+EXTRACTION_TEMPLATE: Dict[str, Any] = {
+    "app_overview": {"app_name": "Project Name", "description": "One-line description",
+                     "category": "Domain Category", "platforms": "Target Platforms / Offline Desktop",
+                     "source_qid": "Q-001"},
+    "problem": {"today": "What users do today and their workarounds", "today_source_qid": "Q-001",
+                "core_problem": "The single biggest pain and consequence", "core_problem_source_qid": "Q-002",
+                "shortcomings": "Why existing tools fall short", "shortcomings_source_qid": "Q-002"},
+    "personas": [{"name": "Persona Role Title", "context": "Context of operations", "goal": "Primary operational goal",
+                  "pain_point": "Biggest pain point", "source_qid": "Q-001"}],
+    "functional_requirements": [{"title": "Clear Feature Title", "description": "Substantive feature description",
+                                 "priority": "Must", "source_qid": "Q-003"}],
+    "non_functional_requirements": [{"category": "Latency / Storage / Platform / Accessibility",
+                                     "target": "Verifiable target metric", "source_qid": "Q-004"}],
+    "entities": [{"name": "Entity Name", "description": "What it represents", "source_qid": "Q-003"}],
+    "goals": [{"goal": "Verifiable MVP Goal", "source_qid": "Q-001"}],
+    "non_goals": [{"non_goal": "Explicitly deferred capability", "why": "Reason why deferred to v2",
+                   "source_qid": "Q-002"}],
+    "success_metrics": [{"metric": "Metric Name", "target": "Measurable threshold",
+                         "how_measured": "Query or audit check", "source_qid": "Q-001"}],
+    "assumptions": [{"text": "Specific assumption sentence pending client confirmation at Gate 1.",
+                     "status": "awaiting client at Gate 1"}],
+    "open_questions": [{"text": "Specific open question sent to client via BA.", "to": "client"}],
+}
+
+
 def extract_requirements_with_llm(
     intake_data: Dict[str, Any],
     qa_log: List[Dict[str, Any]],
@@ -328,42 +367,9 @@ def extract_requirements_with_llm(
             "answer": item.get("answer", "").strip(),
         }
 
-    system_prompt = (
-        "You are the Virtual Office Lead Business Analyst. "
-        "Your task is to analyze the client intake and full interview Q&A log, "
-        "and extract a complete, grounded, structured requirements JSON document. "
-        "CRITICAL RULES (Handbook Chapter 3 & 4):\n"
-        "1. Every extracted item MUST cite its exact supporting source Q-### ID.\n"
-        "2. NEVER cite a turn where the client gave a non-answer (e.g. 'Yes, please proceed').\n"
-        "3. Problem fields ('today', 'core_problem', 'shortcomings') must be substantive sentences describing the real domain workflow.\n"
-        "4. Feature titles and descriptions must be unique and specific to this project.\n"
-        "5. Separate FRs (user actions and workflows) from NFRs (latency, offline, platform, privacy, accessibility).\n"
-        "6. Return ONLY valid JSON with no markdown wrapping or preamble."
-    )
+    system_prompt = EXTRACTION_SYSTEM_PROMPT
+    template: Dict[str, Any] = EXTRACTION_TEMPLATE
 
-    template: Dict[str, Any] = {
-        "app_overview": {"app_name": "Project Name", "description": "One-line description",
-                         "category": "Domain Category", "platforms": "Target Platforms / Offline Desktop",
-                         "source_qid": "Q-001"},
-        "problem": {"today": "What users do today and their workarounds", "today_source_qid": "Q-001",
-                    "core_problem": "The single biggest pain and consequence", "core_problem_source_qid": "Q-002",
-                    "shortcomings": "Why existing tools fall short", "shortcomings_source_qid": "Q-002"},
-        "personas": [{"name": "Persona Role Title", "context": "Context of operations", "goal": "Primary operational goal",
-                      "pain_point": "Biggest pain point", "source_qid": "Q-001"}],
-        "functional_requirements": [{"title": "Clear Feature Title", "description": "Substantive feature description",
-                                     "priority": "Must", "source_qid": "Q-003"}],
-        "non_functional_requirements": [{"category": "Latency / Storage / Platform / Accessibility",
-                                         "target": "Verifiable target metric", "source_qid": "Q-004"}],
-        "entities": [{"name": "Entity Name", "description": "What it represents", "source_qid": "Q-003"}],
-        "goals": [{"goal": "Verifiable MVP Goal", "source_qid": "Q-001"}],
-        "non_goals": [{"non_goal": "Explicitly deferred capability", "why": "Reason why deferred to v2",
-                       "source_qid": "Q-002"}],
-        "success_metrics": [{"metric": "Metric Name", "target": "Measurable threshold",
-                             "how_measured": "Query or audit check", "source_qid": "Q-001"}],
-        "assumptions": [{"text": "Specific assumption sentence pending client confirmation at Gate 1.",
-                         "status": "awaiting client at Gate 1"}],
-        "open_questions": [{"text": "Specific open question sent to client via BA.", "to": "client"}],
-    }
     # Extracted in parts so each reply stays well under provider output caps (e.g. 1,000 output
     # tokens per minute on Groq's free tier); the merged document is validated as a whole.
     chunks = [
@@ -371,11 +377,12 @@ def extract_requirements_with_llm(
         ["functional_requirements", "non_functional_requirements", "entities"],
         ["goals", "non_goals", "success_metrics", "assumptions", "open_questions"],
     ]
+    # Compact discovery context (one line per turn, answers in full): sent with each of the 3 parts.
     context_block = f"""CLIENT INTAKE:
-{json.dumps(intake_data, indent=2)}
+{intake_lines(intake_data)}
 
-DISCOVERY Q&A LOG:
-{json.dumps(qa_log, indent=2)}
+DISCOVERY Q&A LOG (client answers in full; BA questions shortened):
+{discovery_lines(qa_log)}
 """
 
     def _parse(raw: str) -> Dict[str, Any]:
@@ -534,16 +541,86 @@ def format_requirements_markdown(extracted: Dict[str, Any], qa_map: Dict[str, An
 PROJECTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "projects")
 
 
+def _source_digest(intake_data: Dict[str, Any], qa_log: List[Dict[str, Any]]) -> str:
+    return hashlib.sha256(json.dumps({"intake": intake_data, "qa": qa_log}, sort_keys=True,
+                                     default=str).encode()).hexdigest()
+
+
+def update_requirements_with_llm(intake_data: Dict[str, Any], qa_log: List[Dict[str, Any]], previous: Dict[str, Any],
+                                 new_turns: List[Dict[str, Any]], session_id: Optional[str] = None,
+                                 max_attempts: int = 2) -> Dict[str, Any]:
+    """
+    Incremental extraction: the discovery log grew (a Gate 1 change request, a later BA answer) while everything
+    already extracted still stands. One model call returns only the sections the new turns change; every other
+    section keeps its exact text, so the PRD sections built from it are reused instead of rewritten (their
+    fingerprints do not move). The merged result passes the same validator as a full extraction; if it cannot,
+    ValueError is raised and the caller extracts in full.
+    """
+    if not query_llm_with_meta:
+        raise RuntimeError("LLM client query_llm_with_meta is unavailable")
+    qa_map = {}
+    for idx, item in enumerate(qa_log):
+        qid = item.get("id") or f"Q-{idx + 1:03d}"
+        qa_map[qid] = {"id": qid, "question": str(item.get("question", "")).strip(),
+                       "answer": str(item.get("answer", "")).strip()}
+    new_ids = [t.get("id") or f"Q-{len(qa_log) - len(new_turns) + i + 1:03d}" for i, t in enumerate(new_turns)]
+    keys = list(EXTRACTION_TEMPLATE)
+    base_prompt = f"""CLIENT INTAKE:
+{intake_lines(intake_data)}
+
+DISCOVERY Q&A LOG (client answers in full; BA questions shortened):
+{discovery_lines(qa_log)}
+
+REQUIREMENTS ALREADY EXTRACTED FROM THE TURNS BEFORE {new_ids[0]} (JSON):
+{json.dumps(previous, separators=(",", ":"), ensure_ascii=False)}
+
+NEW TURNS SINCE THEN: {", ".join(new_ids)}.
+Update the requirements for what the new turns change: a new or changed requirement, a correction, a removal, an
+answered open question. Return ONLY a JSON object holding the top-level keys that must change, each with its
+complete new value in the same structure as above (valid keys: {", ".join(keys)}). Inside a key you return, keep
+every item the new turns do not change exactly as it is, word for word, and in the same order; put new items at
+the end of their list (IDs such as FR-003 are numbered by position). Cite the new turns' IDs for what they add.
+Return {{}} if the new turns change nothing."""
+    prompt, last_errors = base_prompt, []
+    for attempt in range(1, max_attempts + 1):
+        raw, meta = query_llm_with_meta(prompt=prompt, system=EXTRACTION_SYSTEM_PROMPT, role="ba", session_id=session_id,
+                                        task_id="update_requirements_json", max_tokens=2500)
+        text = raw.strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```[a-zA-Z]*\n", "", text)
+            text = re.sub(r"\n```$", "", text).strip()
+        try:
+            patch = json.loads(text)
+            if not isinstance(patch, dict):
+                raise ValueError("the reply is not a JSON object")
+        except ValueError as e:
+            cut = " (cut off at the output limit; return only the keys that change)" if meta.get("stop") == "max_tokens" else ""
+            last_errors = [f"JSON parse error: {e}{cut}"]
+        else:
+            unknown = [k for k in patch if k not in EXTRACTION_TEMPLATE]
+            merged = json.loads(json.dumps(previous))
+            merged.update({k: v for k, v in patch.items() if k in EXTRACTION_TEMPLATE})
+            ok, errors = validate_extracted_requirements_json(merged, qa_map)
+            if ok and not unknown:
+                logger.info(f"Requirements updated incrementally for {new_ids}: changed {sorted(patch) or 'nothing'}")
+                return merged
+            last_errors = errors + [f"unknown key '{k}'" for k in unknown]
+        prompt = base_prompt + "\n\nYOUR PREVIOUS REPLY FAILED THESE CHECKS; FIX EACH ONE:\n" + \
+            "\n".join(f"- {e}" for e in last_errors)
+    raise ValueError(f"Incremental requirements update failed: {last_errors}")
+
+
 def load_or_extract_requirements(intake_data: Dict[str, Any], qa_log: List[Dict[str, Any]],
                                  session_id: Optional[str]) -> Dict[str, Any]:
     """
     One validated extraction per project, reused by every later stage (PM, feasibility, Architect,
-    Designer) so all of them see the same FR-/NFR- IDs. Re-extracted only when the intake or the
-    Q&A log changes (content hash).
+    Designer) so all of them see the same FR-/NFR- IDs. When the Q&A log only grew (new turns after the ones
+    already extracted, same intake), the saved extraction is updated with one small call instead of a full
+    re-extraction (3 calls), and unchanged sections keep their exact text. Anything else re-extracts in full.
     """
-    digest = hashlib.sha256(json.dumps({"intake": intake_data, "qa": qa_log}, sort_keys=True,
-                                       default=str).encode()).hexdigest()
+    digest = _source_digest(intake_data, qa_log)
     cache = os.path.join(PROJECTS_DIR, session_id, "requirements_extraction.json") if session_id else None
+    saved: Dict[str, Any] = {}
     if cache and os.path.exists(cache):
         try:
             with open(cache, "r", encoding="utf-8") as f:
@@ -551,8 +628,22 @@ def load_or_extract_requirements(intake_data: Dict[str, Any], qa_log: List[Dict[
             if saved.get("source_sha256") == digest and isinstance(saved.get("extraction"), dict):
                 return saved["extraction"]
         except (OSError, ValueError):
-            pass
-    extracted = extract_requirements_with_llm(intake_data, qa_log, session_id=session_id)
+            saved = {}
+    extracted = None
+    previous = saved.get("extraction") if isinstance(saved.get("extraction"), dict) else None
+    if previous:
+        # The saved extraction is for an earlier prefix of this log when its digest matches that prefix.
+        prefix = next((k for k in range(len(qa_log) - 1, 0, -1)
+                       if _source_digest(intake_data, qa_log[:k]) == saved.get("source_sha256")), 0)
+        if prefix:
+            try:
+                extracted = update_requirements_with_llm(intake_data, qa_log, previous, qa_log[prefix:], session_id)
+            except Exception as e:  # any failed update falls back to the full extraction ...
+                if type(e).__name__ == "BudgetExhaustedError":
+                    raise  # ... except a budget pause, which would stop the full extraction too
+                logger.warning(f"{e}; extracting the requirements in full instead")
+    if extracted is None:
+        extracted = extract_requirements_with_llm(intake_data, qa_log, session_id=session_id)
     if cache and os.path.isdir(os.path.dirname(cache)):
         with open(cache, "w", encoding="utf-8") as f:
             json.dump({"source_sha256": digest, "extracted_at": datetime.now(timezone.utc).isoformat(),
@@ -608,7 +699,9 @@ def parse_ba_data(
             "context": p.get("context", f"Operations in {app_name}"),
             "goal": p.get("goal", ""),
             "pain_point": p.get("pain_point", ""),
-            "does": p.get("does", f"Execute operational workflows in {app_name}"),
+            # What the persona does comes from its own (cited) goal; a canned sentence here was flagged by the
+            # Judge as an invented capability in every round, and no rewrite could remove it.
+            "does": p.get("does") or p.get("goal", ""),
             "can": "Unspecified in discovery; see [OQ-02] to confirm permission boundaries at Gate 1",
             "cannot": "Unspecified in discovery; see [OQ-02] to confirm permission boundaries at Gate 1",
             "source": p.get("source_qid", first_qid)
@@ -686,7 +779,7 @@ def parse_ba_data(
             "status": "sent via BA"
         })
 
-    return {
+    return ground_parsed_requirements({
         "app_name": app_name,
         "description": description,
         "category": category,
@@ -712,7 +805,196 @@ def parse_ba_data(
         "timeline": intake_data.get("timeline", ""),
         "budget": intake_data.get("budget", ""),
         "extracted_raw": extracted
-    }
+    })
+
+
+# ==============================================================================
+# GROUNDING BY CODE (no model call): every cited fact must be in the source it cites
+# ==============================================================================
+
+_ID_TOKEN_RE = re.compile(r"\b(?:Q|FR|NFR|F|AC|P|G|NG|M|ASM|OQ|API|TBL|ADR|SLO|ST|T)-\d+\b", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_GROUNDING_STOPWORDS = {
+    "with", "from", "that", "this", "into", "their", "they", "them", "then", "than", "each", "every", "when", "what",
+    "which", "will", "would", "should", "could", "have", "been", "being", "also", "only", "able", "about", "over",
+    "under", "within", "least", "more", "most", "much", "many", "some", "such", "your", "user", "users", "app",
+    "apps", "application", "system", "data", "must", "make", "made", "need", "needs", "want", "wants", "just",
+}
+# A short answer ("YESS FULL", "NOTIFICATION") only means something together with the question it answers.
+SHORT_ANSWER_CHARS = 80
+
+
+def _numbers(text: Any) -> Set[str]:
+    """Numbers in a text, ignoring requirement ids (Q-003, NFR-01) and thousands separators."""
+    clean = _ID_TOKEN_RE.sub(" ", str(text or ""))
+    out: Set[str] = set()
+    for n in _NUMBER_RE.findall(clean):
+        n = n.replace(",", "")
+        if "." in n:
+            n = n.rstrip("0").rstrip(".")
+        out.add(n)
+    return out
+
+
+def _words(text: Any) -> Set[str]:
+    return {w for w in re.findall(r"[a-z]{4,}", str(text or "").lower()) if w not in _GROUNDING_STOPWORDS}
+
+
+def _coverage(value: Any, source: str) -> float:
+    """Share of the value's words found in the source (5-letter prefixes, so 'expenses' matches 'expense')."""
+    words = _words(value)
+    if not words:
+        return 0.0
+    stems = {w[:5] for w in _words(source)}
+    return sum(1 for w in words if w[:5] in stems) / len(words)
+
+
+def qa_source_text(entry: Dict[str, Any]) -> str:
+    """What a discovery turn establishes: the client's answer, plus the question when the answer is a short reply."""
+    answer = str(entry.get("answer", "")).strip()
+    question = str(entry.get("question", "")).strip()
+    return f"{question} {answer}" if question and len(answer) < SHORT_ANSWER_CHARS else answer
+
+
+def _condense(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    if limit <= 0 or len(text) <= limit:
+        return text
+    half = limit // 2
+    return text[:half].rstrip() + " … " + text[-half:].lstrip()
+
+
+def discovery_lines(qa: Any, question_chars: int = 300, short_question_chars: int = 600, full_recent: int = 0) -> str:
+    """
+    The discovery log as compact lines for a prompt: one line per turn, the client's answer always in full, the BA's
+    question shortened (its opening and its closing ask are kept). A short answer keeps more of its question, since
+    "YESS FULL" only means something together with it; the last `full_recent` turns keep their whole question.
+    Replaces json.dumps(qa_log, indent=2), which also carried timestamps and round numbers and was about twice the
+    size (1,836 against about 1,000 tokens on a 6-turn project) for the same facts.
+    """
+    entries = list(qa.values()) if isinstance(qa, dict) else list(qa or [])
+    lines: List[str] = []
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            continue
+        qid = e.get("id") or f"Q-{i + 1:03d}"
+        answer = re.sub(r"\s+", " ", str(e.get("answer", ""))).strip()
+        question = str(e.get("question", ""))
+        if str(e.get("source", "")).startswith("gate") or question.startswith("Gate "):
+            lines.append(f"[{qid}] {question.strip()} Client: {answer}")
+            continue
+        recent = full_recent and i >= len(entries) - full_recent
+        limit = 0 if recent else (short_question_chars if len(answer) < SHORT_ANSWER_CHARS else question_chars)
+        lines.append(f"[{qid}] BA: {_condense(question, limit)} | Client: {answer}")
+    return "\n".join(lines)
+
+
+def intake_lines(intake: Dict[str, Any]) -> str:
+    """The intake form as short lines (no JSON, no timestamps)."""
+    return "\n".join(f"- {k}: {v}" for k, v in (intake or {}).items() if v and k != "created_at")
+
+
+def ground_parsed_requirements(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Checks by code that each fact the PRD will cite is in the source it cites, before any model writes or judges
+    it (Handbook 3.1, 14.1.4 tools first):
+    - App overview: each value is traced to the intake form ([INTAKE]) or a discovery turn; a value found in
+      neither (for example a platform the client never named) becomes an assumption (ASM-) to confirm at Gate 1.
+    - Numbers in NFR targets, success-metric targets and goals must appear in the cited discovery turn or the
+      intake. A number the client never gave stays in the requirement, but its citation moves to a new
+      assumption, so the document no longer claims the client said it.
+    - Persona permissions the client never described point to a real open question.
+    Without this the Judge flags the same facts in every round and no rewrite can fix them, because the error is
+    in the extracted requirements, not in the PRD's wording. Notes on every change are kept in `grounding_notes`.
+    """
+    qa_map: Dict[str, Dict[str, Any]] = parsed.get("qa_map") or {}
+    intake: Dict[str, Any] = parsed.get("intake") or {}
+    intake_text = " ".join(str(v) for k, v in intake.items() if v and k != "created_at")
+    assumptions: List[Dict[str, Any]] = parsed.setdefault("assumptions", [])
+    open_questions: List[Dict[str, Any]] = parsed.setdefault("open_questions", [])
+    notes: List[str] = []
+
+    def new_assumption(text: str) -> str:
+        asm_id = f"ASM-{len(assumptions) + 1:02d}"
+        assumptions.append({"id": asm_id, "text": text, "status": "awaiting client at Gate 1"})
+        return asm_id
+
+    def new_question(text: str) -> str:
+        oq_id = f"OQ-{len(open_questions) + 1:02d}"
+        open_questions.append({"id": oq_id, "text": text, "to": "client", "status": "sent via BA"})
+        return oq_id
+
+    def cited_text(source: Any) -> str:
+        qids = re.findall(r"Q-\d+", str(source or ""))
+        return " ".join(qa_source_text(qa_map[q]) for q in qids if q in qa_map)
+
+    # 1. App overview. Gate review feedback is not searched: it quotes the PRD and the Judge's findings back
+    # (for example "Android 13 or newer: ungrounded"), so a word appearing there is not something the client said.
+    answers = {q: e for q, e in qa_map.items() if str(e.get("source", "")) not in ("gate1", "gate2", "gate3")
+               and not str(e.get("question", "")).startswith("Gate ")}
+    labels = {"app_name": "app name", "description": "one-line description", "category": "category",
+              "platforms": "platform"}
+    sources: Dict[str, List[str]] = {}
+    for key, label in labels.items():
+        value = str(parsed.get(key) or "").strip()
+        if not value:
+            sources[key] = [new_question(f"What should the app's {label} be?" if key != "platforms" else
+                                         "Which platforms must the app run on (phone, desktop, web)?")]
+            parsed[key] = "To be confirmed"
+            notes.append(f"Overview {label}: not stated; open question {sources[key][0]} added.")
+            continue
+        if (key == "app_name" and value.lower() == str(intake.get("project_name", "")).strip().lower()) \
+                or _coverage(value, intake_text) >= 0.6:
+            sources[key] = ["INTAKE"]
+            continue
+        best = max(answers, key=lambda q: _coverage(value, qa_source_text(answers[q])), default=None)
+        if best and _coverage(value, qa_source_text(answers[best])) >= 0.6:
+            sources[key] = [best]
+            continue
+        if best and _coverage(value, intake_text + " " + qa_source_text(answers[best])) >= 0.6:
+            sources[key] = ["INTAKE", best]  # partly the brief, partly an answer
+            continue
+        sources[key] = [new_assumption(f"The {label} is assumed to be '{value}'; the client has not stated it.")]
+        notes.append(f"Overview {label} '{value}' is not in the intake or any answer; cited as {sources[key][0]}.")
+    parsed["overview_sources"] = sources
+
+    # 2. Numbers must be in the turn they cite (or the intake form)
+    def check_numbers(items: List[Dict[str, Any]], value_key: str, label_of, bracketed: bool) -> None:
+        for item in items:
+            nums = _numbers(item.get(value_key))
+            if not nums:
+                continue
+            given = _numbers(cited_text(item.get("source"))) | _numbers(intake_text)
+            missing = sorted(nums - given)
+            if not missing:
+                continue
+            asm_id = new_assumption(f"{label_of(item)}: '{item.get(value_key)}' is a working target the client has "
+                                    f"not stated; confirm or change it at Gate 1.")
+            notes.append(f"{item.get('id')}: '{item.get(value_key)}' cites {item.get('source')}, which does not contain "
+                         f"{', '.join(missing)}; now cited as {asm_id}.")
+            item["source"] = f"[{asm_id}]" if bracketed else asm_id
+
+    check_numbers(parsed.get("non_functional_reqs") or [], "target",
+                  lambda n: f"{n.get('id')} ({n.get('nfr') or 'non-functional requirement'})", bracketed=True)
+    check_numbers(parsed.get("discovered_metrics") or [], "target",
+                  lambda m: f"{m.get('id')} ({m.get('metric') or 'success metric'})", bracketed=False)
+    check_numbers(parsed.get("discovered_goals") or [], "goal", lambda g: f"{g.get('id')} (goal)", bracketed=False)
+
+    # 3. Persona permissions the client never described point to one real open question
+    unset = [p for p in parsed.get("personas") or [] if "Unspecified in discovery" in str(p.get("can", "")) +
+             str(p.get("cannot", ""))]
+    if unset:
+        oq_id = new_question("What should each type of user be allowed to do, and not allowed to do, in the app?")
+        for p in unset:
+            for field in ("can", "cannot"):
+                if "Unspecified in discovery" in str(p.get(field, "")):
+                    p[field] = f"Not stated in discovery; to be confirmed at Gate 1 [{oq_id}]"
+        notes.append(f"Persona permissions are not in discovery; open question {oq_id} added.")
+
+    parsed["grounding_notes"] = notes
+    if notes:
+        logger.info("Grounding check: " + " | ".join(notes))
+    return parsed
 
 
 def render_requirements_markdown(parsed_ba: Dict[str, Any], intake_data: Dict[str, Any]) -> str:

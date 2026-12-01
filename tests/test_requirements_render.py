@@ -51,16 +51,24 @@ class ExtractionReuseTest(unittest.TestCase):
     def test_extraction_is_reused_until_answers_change(self):
         calls = []
         def fake_extract(intake, qa, session_id=None):
-            calls.append(1)
+            calls.append("full")
             return {"functional_requirements": [{"title": f"v{len(calls)}"}]}
+        def fake_update(intake, qa, previous, new_turns, session_id=None):
+            calls.append("update")
+            return {"functional_requirements": previous["functional_requirements"] + [{"title": "added"}]}
         with mock.patch.object(requirements_parser, "PROJECTS_DIR", self.tmp), \
-                mock.patch.object(requirements_parser, "extract_requirements_with_llm", side_effect=fake_extract):
+                mock.patch.object(requirements_parser, "extract_requirements_with_llm", side_effect=fake_extract), \
+                mock.patch.object(requirements_parser, "update_requirements_with_llm", side_effect=fake_update):
             a = requirements_parser.load_or_extract_requirements({"x": 1}, [{"id": "Q-001"}], "p1")
             b = requirements_parser.load_or_extract_requirements({"x": 1}, [{"id": "Q-001"}], "p1")
+            # The log grew: the saved extraction is updated, not redone.
             c = requirements_parser.load_or_extract_requirements({"x": 1}, [{"id": "Q-001"}, {"id": "Q-002"}], "p1")
-        self.assertEqual(len(calls), 2)
+            # The intake changed: a full extraction.
+            d = requirements_parser.load_or_extract_requirements({"x": 2}, [{"id": "Q-001"}, {"id": "Q-002"}], "p1")
+        self.assertEqual(calls, ["full", "update", "full"])
         self.assertEqual(a, b)
         self.assertNotEqual(a, c)
+        self.assertNotEqual(c, d)
 
     def test_wrong_shapes_are_errors_not_crashes(self):
         ok, errors = validate_extracted_requirements_json({"goals": ["just a string"], "problem": "text"}, {})

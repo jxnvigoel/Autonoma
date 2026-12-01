@@ -39,6 +39,25 @@ DEV_ROLES = {"backend", "frontend", "fullstack", "engineer", "devops"}
 MAX_TOOL_ROUNDS = {"dev": 25, "default": 8}
 DEFAULT_RUN_TOKEN_CAP = 120_000
 KEEP_FULL_TOOL_RESULTS = 8
+# Build agents get a short version of the operating rules (no client-question rules, ID table or document rules):
+# the long one was about 1,400 tokens of every developer model call.
+BUILD_RULE_ROLES = {"backend", "frontend", "fullstack", "engineer", "devops", "qa", "performance", "perf-qa",
+                    "tech-lead"}
+FILE_TOOLS = ("read_file", "write_file", "edit_file")
+# Only the latest tool calls, replies and protocol errors are re-sent; older tool calls become one summary line,
+# and files are shown once, current, in WORKING FILES. Re-sending every past reply (with the code it wrote) and
+# dropping old file contents made developers re-read the same file a dozen times in one run.
+RECENT_TOOL_ENTRIES = 10
+RECENT_REPLIES = 2
+RECENT_ERRORS = 2
+WORKING_FILE_BUDGET = {6000: 12000, 2500: 9000, 1200: 7000, 600: 5000, 300: 3000}  # characters, by fit level
+# The task is shortened last (a review's task carries the whole diff; a 20,000-character diff made every request
+# too large for Groq's free plan, HTTP 413, and the review never ran).
+TASK_BUDGET = {6000: 60000, 2500: 16000, 1200: 10000, 600: 7000, 300: 4500}
+# A developer that changes no file for this many rounds is told so; at the second number the attempt ends, instead of
+# reading until the token cap (one attempt used 19 rounds and 84,000 tokens, 13 of them re-reading shown files).
+NO_CHANGE_WARN_ROUNDS = 4
+NO_CHANGE_STOP_ROUNDS = 6
 MAX_DONE_PUSHBACKS = 2  # times a developer's untested "done" is sent back before CI gets the final say
 
 TOOL_DEFS: Dict[str, str] = {
@@ -79,7 +98,9 @@ def _read(path: str) -> str:
 
 def stable_prefix(role: str, allowlist: Dict[str, str]) -> str:
     """Parts 1-3 of the prompt. Byte-identical across runs of the same role and allowlist."""
-    rules = _read(os.path.join(SKILLS_DIR, "_shared", "operating-rules.md"))
+    build_rules = _read(os.path.join(SKILLS_DIR, "_shared", "operating-rules-build.md"))
+    rules = (build_rules if role.lower() in BUILD_RULE_ROLES and build_rules
+             else _read(os.path.join(SKILLS_DIR, "_shared", "operating-rules.md")))
     role_md = _read(os.path.join(SKILLS_DIR, role.lower(), "role.md")) or f"# Role: {role}"
     tools = tools_for_role(role)
     tool_lines = "\n".join(f"- {t}: {TOOL_DEFS[t]}" for t in tools)
@@ -145,7 +166,20 @@ def extract_json_object(text: str) -> Optional[Dict[str, Any]]:
 
 
 _BUILTIN_TOOL_NAMES = {"open_file": "read_file", "print_tree": "list_files", "list_dir": "list_files",
-                       "grep": "search", "find": "search"}
+                       "grep": "search", "find": "search",
+                       # names models invent for the same tools ("tool.run_file" ended a real build run)
+                       "run_file": "run", "run_command": "run", "execute": "run", "exec": "run", "shell": "run",
+                       "bash": "run", "run_shell": "run", "terminal": "run", "cat": "read_file", "read": "read_file",
+                       "ls": "list_files", "list": "list_files", "write": "write_file", "create_file": "write_file",
+                       "save_file": "write_file", "edit": "edit_file", "replace": "edit_file", "patch": "edit_file",
+                       "test": "run_tests", "run_test": "run_tests", "tests": "run_tests", "status": "git_status",
+                       "diff": "git_diff"}
+MAX_INVALID_REPLIES = 3  # protocol mistakes in a row before a run ends (each one is answered with the rules)
+# Prompt sizes tried, largest first, to fit a provider's per-request limit:
+# (tool results kept in full, characters per tool result, characters per earlier reply, characters of context)
+_FIT_LEVELS = [(8, 6000, 1500, 16000), (4, 2500, 800, 9000), (2, 1200, 400, 6000), (1, 600, 250, 4000),
+               (0, 300, 150, 2500)]
+_MIN_ANSWER_TOKENS = 1500
 
 
 def normalize_reply(obj: Optional[Dict[str, Any]], allowed_tools: List[str],
@@ -178,9 +212,9 @@ def normalize_reply(obj: Optional[Dict[str, Any]], allowed_tools: List[str],
                 notes.append(f"{name}: arguments string parsed as JSON")
             except json.JSONDecodeError:
                 args = {"_unparsed": args}
-        if isinstance(name, str) and name not in allowed_tools and "." in name:
-            # gpt-oss's built-in tool names (repo_browser.open_file, functions.write_file, ...)
-            short = name.rsplit(".", 1)[1]
+        if isinstance(name, str) and name not in allowed_tools:
+            # gpt-oss's built-in tool names (repo_browser.open_file, functions.write_file, ...) and common aliases
+            short = name.rsplit(".", 1)[-1]
             short = _BUILTIN_TOOL_NAMES.get(short, short)
             if short in allowed_tools:
                 notes.append(f"built-in tool name '{name}' mapped to {short}")
@@ -291,47 +325,250 @@ class AgentRunner:
         return ("You said done, but your last run_tests failed. Read its output above, fix the code or tests, "
                 "run run_tests again, and send the final envelope only when it passes.")
 
+    def _norm_path(self, path: str) -> str:
+        try:
+            return self.sandbox.relpath(self.sandbox.resolve(path))
+        except Exception:
+            return str(path or "")
+
+    def _disk_text(self, path: str) -> Optional[str]:
+        try:
+            with open(self.sandbox.resolve(path), "r", encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except Exception:
+            return None
+
+    def _file_views(self, transcript: List[Dict[str, Any]],
+                    preload: Optional[List[str]] = None) -> List[Tuple[str, str, bool]]:
+        """
+        (path, text, whole) for each file this run read or wrote, most recent first: the file as it is now on disk,
+        or the last range or outline read of a file read only in part. Files given in `preload` (the app's own
+        files) follow, so they are shown from the first round without a tool call.
+        """
+        views: Dict[str, Tuple[str, bool]] = {}
+        order: List[str] = []
+        for t in reversed(transcript):
+            if t["kind"] != "tool":
+                continue
+            e = t["entry"]
+            res = e["result"] if isinstance(e.get("result"), dict) else {}
+            if not e["ok"] or e["name"] not in FILE_TOOLS or res.get("unchanged"):
+                continue
+            path = self._norm_path(res.get("path") or (e.get("input") or {}).get("path", ""))
+            if not path or path in views:
+                continue
+            ranged = e["name"] == "read_file" and ((e["input"] or {}).get("start") or (e["input"] or {}).get("end"))
+            if e["name"] == "read_file" and res.get("outline") is not None:
+                views[path] = (f"(outline of {res.get('total_lines')} lines; read_file with start/end for a part)\n"
+                               + "\n".join(res["outline"]), False)
+            elif ranged:
+                views[path] = (f"(lines {res.get('start')}-{res.get('end')} of {res.get('total_lines')})\n"
+                               + str(res.get("content", "")), False)
+            else:
+                text = self._disk_text(path)
+                if text is None:
+                    continue
+                views[path] = (text, True)
+            order.append(path)
+        for path in preload or []:
+            path = self._norm_path(path)
+            if path in views:
+                continue
+            text = self._disk_text(path)
+            if text is not None:
+                views[path] = (text, True)
+                order.append(path)
+        return [(p, views[p][0], views[p][1]) for p in order]
+
     @staticmethod
-    def _render_tool_result(entry: Dict[str, Any], full: bool) -> str:
+    def _reply_without_contents(text: str) -> str:
+        """A past reply with the file contents it wrote replaced by their size (WORKING FILES shows them)."""
+        obj = extract_json_object(text)
+        if not obj or not isinstance(obj.get("tool_calls"), list):
+            return text
+        calls = []
+        for c in obj["tool_calls"]:
+            if isinstance(c, dict) and isinstance(c.get("input"), dict):
+                c = dict(c, input={k: (f"<{len(v)} chars>" if k in ("content", "new", "old") and isinstance(v, str)
+                                       else v) for k, v in c["input"].items()})
+            calls.append(c)
+        return json.dumps({"tool_calls": calls})
+
+    def _branch_files(self, cap: int = 1500) -> str:
+        """Every file in the branch, grouped by folder, so the agent does not need list_files to see them."""
+        try:
+            files = self.sandbox.list_files("**/*").get("files", [])
+        except Exception:
+            return ""
+        groups: Dict[str, List[str]] = {}
+        for f in files:
+            if any(part.startswith(".") for part in f.split("/")[:-1]):
+                continue  # logs and tool folders are not the app's files
+            d, _, name = f.rpartition("/")
+            groups.setdefault(d or ".", []).append(name)
+        text = " | ".join(f"{d}/: {', '.join(names)}" for d, names in sorted(groups.items()))
+        return text if len(text) <= cap else text[:cap] + " …"
+
+    @staticmethod
+    def _render_tool_result(entry: Dict[str, Any], full: bool, body_cap: int = 6000) -> str:
         args = dict(entry["input"])
         if "content" in args and isinstance(args["content"], str):
             args["content"] = f"<{len(args['content'])} chars>"
         head = f"TOOL {entry['name']} {json.dumps(args)[:300]} -> {'OK' if entry['ok'] else 'ERROR'}"
         if not full:
             return head + " (older result dropped to save context)"
-        body = json.dumps(entry["result"], default=str)
-        return f"{head}\n{body[:6000]}"
+        result = entry["result"]
+        if isinstance(result, dict) and "exit_code" in result:
+            # A command result: what the agent acts on is the outcome, the failing tests, the hint and the end of
+            # the error (where the actual message is), not the log path, timings or the start of a traceback.
+            result = {k: v for k, v in result.items() if k not in ("log_path", "duration_ms", "lines", "command")}
+            for k in ("first_error", "tail"):
+                if isinstance(result.get(k), str) and len(result[k]) > 700:
+                    result[k] = "…" + result[k][-700:]
+            if result.get("first_error") and result.get("tail") and result["tail"][-200:] in result["first_error"]:
+                result.pop("tail")
+        body = json.dumps(result, default=str)
+        return f"{head}\n{body[:body_cap]}"
 
-    def run(self, task: str, context: str, task_id: str, max_tokens: int = 4096) -> RunResult:
+    def _checks_after_writes(self, entries: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Free checks after a reply that changed files: each written Python file is compiled (a syntax error is added
+        to that write's result), then the test command runs once. Saves the rounds a developer spends calling
+        run_tests, and shows a broken file at once. Returns the test run's entry, or None.
+        """
+        changed = [e for e in entries if e["name"] in ("write_file", "edit_file") and e["ok"]]
+        if not changed:
+            return None
+        for e in changed:
+            path = (e["input"] or {}).get("path", "")
+            if str(path).endswith(".py"):
+                text = self._disk_text(path)
+                if text is not None:
+                    try:
+                        compile(text, path, "exec")
+                    except SyntaxError as err:
+                        if isinstance(e["result"], dict):
+                            e["result"]["syntax_error"] = f"line {err.lineno}: {err.msg}"
+        if self.role not in DEV_ROLES or "test" not in self.sandbox.allowlist or "run_tests" not in self.allowed_tools:
+            return None
+        if any(e["name"] in ("run_tests", "run") for e in entries[entries.index(changed[-1]) + 1:]):
+            return None  # the reply already ran them after its last change
+        entry = self._execute_tool("run_tests", {"command": "test"})
+        entry["input"] = {"command": "test", "automatic": True}
+        if isinstance(entry["result"], dict):
+            entry["result"]["note"] = "ran automatically after your changes"
+        return entry
+
+    def run(self, task: str, context: str, task_id: str, max_tokens: int = 4096,
+            preload: Optional[List[str]] = None) -> RunResult:
         system = stable_prefix(self.role, self.sandbox.allowlist)
         transcript: List[Dict[str, Any]] = []  # {"kind": "reply"|"tool"|"error", ...}
         result = RunResult(status="blocked", envelope={})
-        parse_retry_used = False
         done_pushbacks = 0
         self.emit("agent.status", data={"status": "working"})
 
-        for round_no in range(1, self.max_rounds + 1):
-            result.rounds = round_no
-            tool_entries = [t for t in transcript if t["kind"] == "tool"]
-            keep_from = max(0, len(tool_entries) - KEEP_FULL_TOOL_RESULTS)
-            rendered, tool_idx = [], 0
-            for t in transcript:
+        try:
+            request_limit = default_llm_client.request_token_limit(self.role, self.session_id)
+        except Exception:
+            request_limit = None
+
+        shown_whole: Dict[str, str] = {}  # files shown in full in the last prompt -> their text
+
+        def render(round_no: int, keep_full: int, body_cap: int, reply_cap: int, ctx_cap: int) -> str:
+            shown_whole.clear()
+            idx = {k: [i for i, t in enumerate(transcript) if t["kind"] == k] for k in ("tool", "reply", "error")}
+            keep = set(idx["tool"][-RECENT_TOOL_ENTRIES:]) | set(idx["reply"][-RECENT_REPLIES:]) | \
+                set(idx["error"][-RECENT_ERRORS:])
+            older = [transcript[i]["entry"] for i in idx["tool"] if i not in keep]
+
+            # WORKING FILES: each file once, current, newest first, within a budget that shrinks with the fit level.
+            # The files are what the developer works on, so they get most of the room the fit level leaves
+            # (a 5,000-character server file did not fit at twice body_cap, and was re-read every round).
+            budget = WORKING_FILE_BUDGET.get(body_cap, body_cap * 2)
+            files_text, not_shown, shown = [], [], set()
+            for path, text, whole in self._file_views(transcript, preload):
+                if len(text) + 40 <= budget:
+                    files_text.append(f"## {path}\n{text}")
+                    budget -= len(text) + 40
+                    shown.add(path)
+                    if whole:
+                        shown_whole[path] = text
+                elif budget > 600 and not files_text:
+                    files_text.append(f"## {path} (first {budget - 100} characters; read_file with start/end "
+                                      f"for the rest)\n{text[:budget - 100]}")
+                    budget = 0
+                    shown.add(path)
+                else:
+                    not_shown.append(path)
+            if not_shown:
+                files_text.append("(not shown to save space: " + ", ".join(not_shown) + ")")
+
+            rendered = []
+            if older:
+                counts: Dict[str, int] = {}
+                for e in older:
+                    counts[e["name"]] = counts.get(e["name"], 0) + 1
+                rendered.append("Earlier in this run: " + ", ".join(f"{k} x{v}" for k, v in counts.items()) + ".")
+            tool_keep = [i for i in idx["tool"] if i in keep]
+            full_from = tool_keep[-keep_full:][0] if keep_full and tool_keep else None
+            for i in sorted(keep):
+                t = transcript[i]
                 if t["kind"] == "tool":
-                    rendered.append(self._render_tool_result(t["entry"], tool_idx >= keep_from))
-                    tool_idx += 1
+                    e = t["entry"]
+                    res = e["result"] if isinstance(e.get("result"), dict) else {}
+                    path = self._norm_path(res.get("path") or (e.get("input") or {}).get("path", "")) \
+                        if e["name"] in FILE_TOOLS else ""
+                    if path and e["ok"] and path in shown:
+                        line = self._render_tool_result(e, False, body_cap).replace(
+                            "(older result dropped to save context)", "(content in WORKING FILES)")
+                        if res.get("syntax_error"):
+                            line += f" SYNTAX ERROR {res['syntax_error']}"
+                        rendered.append(line)
+                    else:
+                        rendered.append(self._render_tool_result(e, full_from is not None and i >= full_from, body_cap))
                 elif t["kind"] == "reply":
-                    rendered.append(f"YOUR REPLY: {t['text'][:1500]}")
+                    rendered.append(f"YOUR REPLY: {self._reply_without_contents(t['text'])[:reply_cap]}")
                 else:
                     rendered.append(f"PROTOCOL ERROR: {t['text']}")
-            prompt = (f"# CONTEXT (cited items only)\n{context}\n\n# TASK\n{task}\n\n"
-                      f"# TRANSCRIPT\n" + ("\n\n".join(rendered) if rendered else "(start)") +
-                      f"\n\nRound {round_no} of {self.max_rounds}. Reply with one JSON object.")
+            ctx = context if len(context) <= ctx_cap else context[:ctx_cap] + "\n(context shortened; ask with need_context)"
+            task_cap = TASK_BUDGET.get(body_cap, 60000)
+            task_text = task if len(task) <= task_cap else (
+                task[:task_cap] + "\n…(shortened to fit the model's request limit; read the files with read_file)")
+            branch = self._branch_files()
+            return (f"# CONTEXT (cited items only)\n{ctx}\n\n# TASK\n{task_text}\n\n"
+                    + (f"# BRANCH FILES\n{branch}\n\n" if branch else "")
+                    + ("# WORKING FILES (current content; do not read these again)\n" + "\n\n".join(files_text)
+                       + "\n\n" if files_text else "")
+                    + "# TRANSCRIPT\n" + ("\n\n".join(rendered) if rendered else "(start)")
+                    + f"\n\nRound {round_no} of {self.max_rounds}. Reply with one JSON object.")
+
+        invalid_replies = 0
+        rounds_without_change = 0
+        fit_floor = 0
+        for round_no in range(1, self.max_rounds + 1):
+            result.rounds = round_no
+            # Fit the request under the model's per-request limit (Groq's free plan refuses a bigger one with
+            # HTTP 413): older tool output is shortened first, then the context, then the room for the answer.
+            answer_tokens = max_tokens
+            for keep_full, body_cap, reply_cap, ctx_cap in _FIT_LEVELS[fit_floor:]:
+                keep_full = min(keep_full, KEEP_FULL_TOOL_RESULTS)
+                prompt = render(round_no, keep_full, body_cap, reply_cap, ctx_cap)
+                est_in = (len(system) + len(prompt)) // 3 + 50
+                if request_limit is None or est_in + _MIN_ANSWER_TOKENS + 200 <= request_limit:
+                    break
+            if request_limit is not None:
+                answer_tokens = max(800, min(max_tokens, request_limit - est_in - 200))
             try:
                 res = default_llm_client.query(prompt=prompt, system=system, role=self.role, session_id=self.session_id,
-                                               task_id=f"{task_id}:r{round_no}", max_tokens=max_tokens)
+                                               task_id=f"{task_id}:r{round_no}", max_tokens=answer_tokens)
             except BudgetExhaustedError:
                 raise
             except Exception as e:
+                if ("413" in str(e) or "too large" in str(e).lower()) and fit_floor < len(_FIT_LEVELS) - 1:
+                    # The provider counted more tokens than estimated: send this round again, smaller.
+                    fit_floor += 1
+                    self.emit("protocol.normalized", data={"notes": [f"request too large; retrying smaller (level {fit_floor})"]})
+                    continue
                 result.error = f"model call failed: {e}"
                 result.envelope = {"status": "blocked", "handoff_note": result.error}
                 break
@@ -351,14 +588,15 @@ class AgentRunner:
             if notes:
                 self.emit("protocol.normalized", data={"notes": notes})
             if problem:
-                if parse_retry_used:
-                    result.error = f"invalid reply twice: {problem}"
+                invalid_replies += 1
+                if invalid_replies >= MAX_INVALID_REPLIES:
+                    result.error = f"invalid reply {invalid_replies} times in a row: {problem}"
                     result.envelope = {"status": "blocked", "handoff_note": result.error}
                     break
-                parse_retry_used = True
-                transcript.append({"kind": "error", "text": problem + ". Follow the tool protocol exactly."})
+                transcript.append({"kind": "error", "text": problem + ". Follow the tool protocol exactly: "
+                                   "use only the tool names listed in your instructions."})
                 continue
-            parse_retry_used = False
+            invalid_replies = 0
 
             if "final" in obj:
                 gap = self._unverified_done(obj["final"], result.tool_log)
@@ -371,13 +609,45 @@ class AgentRunner:
                 result.status = obj["final"]["status"]
                 break
 
+            reply_entries = []
             for call in obj["tool_calls"]:
-                entry = self._execute_tool(call["name"], call.get("input", {}) or {})
+                args = call.get("input", {}) or {}
+                entry = None
+                if call["name"] == "read_file":
+                    path = self._norm_path(args.get("path", ""))
+                    if path in shown_whole and self._disk_text(path) == shown_whole[path]:
+                        # Already in the prompt, unchanged: say so instead of sending the file a second time.
+                        entry = {"name": "read_file", "input": args, "ok": True,
+                                 "result": {"path": path, "unchanged": True,
+                                            "note": "Unchanged and already shown in WORKING FILES; use that copy."}}
+                if entry is None:
+                    entry = self._execute_tool(call["name"], args)
+                reply_entries.append(entry)
                 result.tool_log.append(entry)
                 transcript.append({"kind": "tool", "entry": entry})
                 self.emit("tool.call", data={"tool": entry["name"], "ok": entry["ok"],
                                              "input": {k: (v if k != "content" else f"<{len(str(v))} chars>")
                                                        for k, v in entry["input"].items()}})
+
+            auto = self._checks_after_writes(reply_entries)
+            if auto is not None:
+                result.tool_log.append(auto)
+                transcript.append({"kind": "tool", "entry": auto})
+                self.emit("tool.call", data={"tool": auto["name"], "ok": auto["ok"], "input": auto["input"]})
+
+            if self.role in DEV_ROLES:
+                changed = any(e["name"] in ("write_file", "edit_file") and e["ok"] for e in reply_entries)
+                rounds_without_change = 0 if changed else rounds_without_change + 1
+                if rounds_without_change >= NO_CHANGE_STOP_ROUNDS:
+                    result.error = f"no file changed in {rounds_without_change} rounds"
+                    result.envelope = {"status": "blocked", "handoff_note": result.error}
+                    break
+                if rounds_without_change == NO_CHANGE_WARN_ROUNDS:
+                    transcript.append({"kind": "error", "text": (
+                        f"You have changed no file in {rounds_without_change} rounds. Everything you read is in "
+                        f"WORKING FILES and every file is in BRANCH FILES. Write the change now, or finish with "
+                        f"status \"blocked\" and say what is missing. The attempt ends after "
+                        f"{NO_CHANGE_STOP_ROUNDS} rounds without a change.")})
         else:
             result.error = "tool round limit"
             result.envelope = {"status": "blocked", "handoff_note": f"tool round limit ({self.max_rounds}) reached"}

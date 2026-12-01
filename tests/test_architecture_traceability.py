@@ -267,7 +267,8 @@ class ProjectGroundedAdrTest(unittest.TestCase):
         self.assertNotIn("Electron", "".join(prompts))
         self.assertIn("ADR-001: We choose SQLite", prompts[2])  # later ADRs see the earlier decisions
         self.assertIn("must be a SQL database", prompts[2])  # ADR-002: the schema step only builds SQL DDL
-        self.assertNotIn("TOOLCHAIN LIMIT", prompts[0])
+        # ADR-001 is limited only by what the local build sandbox can build, not by a fixed list of options.
+        self.assertIn("TOOLCHAIN LIMIT: " + architect.ADR_TOPICS[0]["limit"], prompts[0])
 
         with mock.patch.object(architect, "query_llm_with_meta", side_effect=fake):
             architect.generate_adrs(BA, PRD_DATA, tmp, session_id="s", feedback={"ADR-003": ["cites NFR-01 wrongly"]},

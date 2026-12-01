@@ -20,12 +20,14 @@ Rule: LLM writes, code validates.
 import os
 import re
 import json
+import hashlib
 import uuid
 import yaml
 import sqlite3
 import logging
+import shutil
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Tuple, Callable
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
@@ -60,6 +62,8 @@ class Gate1ApprovalRequest(BaseModel):
 class Gate1ChangeRequest(BaseModel):
     session_id: str
     feedback: str
+    # Gate 1 already approved: the client confirms that the later stages start again from the new PRD.
+    reopen_approved: bool = False
 
 
 class ArchitectSessionRequest(BaseModel):
@@ -170,9 +174,20 @@ Length: Maximum 1 page (under 500 words). Return ONLY markdown."""
 # STAGE 3 STEP 11: ADR GENERATOR (APPENDIX A.8 VIA LLM)
 # ==============================================================================
 
+# The build team (Stage 6) writes and tests the code on this machine in a sandbox without network access, so
+# packages cannot be installed (devops.STACK_ALLOWLISTS). A stack that needs them cannot be built or tested.
+BUILD_TOOLCHAIN_LIMIT = (
+    "the build team writes and tests the code in a local sandbox with no network access, so no package can be "
+    "installed: only Python 3 with its standard library (http.server, sqlite3, unittest, hashlib) or Node.js with "
+    "its built-in modules (node:http, node:test) can be built and tested there. Every option compared must be a web "
+    "application whose server and browser pages (plain HTML, CSS and JavaScript) are built from these alone; a "
+    "native mobile app, a hosted backend service (for example Firebase) or a third-party framework or package "
+    "cannot be built or tested, so it is not an option.")
+
 ADR_TOPICS = [
     {"id": "ADR-001", "title": "Architectural style and deployment",
-     "question": "How the application is structured into processes and deployed on the client's hosting"},
+     "question": "How the application is structured into processes and deployed on the client's hosting",
+     "limit": BUILD_TOOLCHAIN_LIMIT[0].upper() + BUILD_TOOLCHAIN_LIMIT[1:]},
     {"id": "ADR-002", "title": "Data storage",
      "question": "Where and how the application's data is stored and queried",
      # The schema step writes SQL DDL and checks it by running it in SQLite, and the build uses that schema.
@@ -241,13 +256,15 @@ def generate_adrs(
     adr_dir: str,
     session_id: Optional[str] = None,
     feedback: Optional[Dict[str, List[str]]] = None,
-    only: Optional[List[str]] = None
+    only: Optional[List[str]] = None,
+    on_done: Optional[Callable[[str], None]] = None
 ) -> List[Dict[str, Any]]:
     """
     Generates docs/adr/ADR-001.md .. ADR-004.md (Appendix A.8): Context, at least two real Options with pros and
     cons, the Decision and why the others lost, and Consequences. The decision areas are fixed; the options, the
     choice and the requirements driving it come from this project's NFRs, features and client answers.
     `only` regenerates just those ADRs (the rest are read back); `feedback` carries the Judge's findings per ADR.
+    `on_done(adr_id)` is called after each ADR is written, so an interrupted run can continue from there.
     """
     os.makedirs(adr_dir, exist_ok=True)
     app_name = prd_data.get("app_name", "App")
@@ -341,6 +358,8 @@ Return ONLY the markdown ADR."""
         decided.append(f"{adr_id}: {decision}")
         adrs_created.append({"id": adr_id, "title": topic["title"], "path": f"docs/adr/{adr_id}.md",
                              "decision": decision, "meta": meta})
+        if on_done:
+            on_done(adr_id)
 
     return adrs_created
 
@@ -460,7 +479,9 @@ def generate_openapi_spec(
     docs_dir: str,
     session_id: Optional[str] = None,
     only: Optional[List[str]] = None,
-    feedback: Optional[Dict[str, List[str]]] = None
+    feedback: Optional[Dict[str, List[str]]] = None,
+    progress: Optional[Dict[str, Any]] = None,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]] = None
 ) -> str:
     """
     Generates docs/openapi.yaml one feature at a time (Handbook 7.1.6, 7.2.4 step 6).
@@ -468,7 +489,9 @@ def generate_openapi_spec(
     provider output caps; code assembles the document (info, Problem Details, security) and the
     full validator checks syntax, responses and that every Must-have F- maps to an endpoint.
     `only` rewrites just those features' endpoints in the existing document (the others are kept), with the
-    Judge's notes for each in `feedback`.
+    Judge's notes for each in `feedback`. `progress` holds the paths of features finished by an earlier,
+    interrupted run ({"paths", "api_counter", "done"}); those features are not written again, and
+    `on_progress` receives the updated progress after each feature.
     """
     app_name = prd_data.get("app_name", "App")
     features = prd_data.get("features", [])
@@ -490,6 +513,13 @@ def generate_openapi_spec(
                 for n in re.findall(r"API-(\d+)", str(op.get("summary", "")))]
         api_counter = max(used, default=0) + 1
         last_meta = {"provider": "groq", "model": "revised"}
+    done_features: List[str] = []
+    if only is None and progress:
+        paths = json.loads(json.dumps(progress.get("paths") or {}))
+        api_counter = int(progress.get("api_counter") or 1)
+        done_features = list(progress.get("done") or [])
+        if done_features:
+            logger.info(f"OpenAPI: reusing endpoints already written for {done_features}")
 
     def _clean(raw: str) -> str:
         text = raw.strip()
@@ -501,7 +531,7 @@ def generate_openapi_spec(
     all_features = "\n".join(f"- {x.get('id')}: {x.get('title') or x.get('name', '')}" for x in features)
     for f in features:
         fid = f.get("id", "")
-        if only is not None and fid not in only:
+        if (only is not None and fid not in only) or fid in done_features:
             continue
         title = f.get("title") or f.get("name", "")
         prio = f.get("priority", "Must")
@@ -580,6 +610,10 @@ RULES:
                             paths.setdefault(pth, {})[method.lower()] = op
                             new_ops += 1
                 api_counter += new_ops
+                if on_progress and only is None:
+                    done_features.append(fid)
+                    on_progress({"paths": json.loads(json.dumps(paths)), "api_counter": api_counter,
+                                 "done": list(done_features)})
                 break
             logger.warning(f"OpenAPI fragment for {fid} failed on attempt {attempt}: {errs}")
             prompt = f"{base_prompt}\n\nERRORS ON PREVIOUS ATTEMPT:\n" + "\n".join(f"- {e}" for e in errs)
@@ -835,6 +869,53 @@ def route_findings_to_parts(arch_text: str, verdict: Dict[str, Any]) -> Dict[int
     return out
 
 
+class ArchitectProgress:
+    """
+    Finished parts of one Architect run (decision records, schema, API endpoints per feature, architecture
+    document parts), saved as each part is written. A run that stops part-way (the app was closed, a long quota
+    wait) continues from the last finished part instead of writing everything again; in a recorded project three
+    starts wrote the same decision records three times. The record is only reused for the same PRD, answers and
+    brief, and it is removed when the run finishes, so pressing Generate again on a finished stage starts fresh.
+    """
+
+    FILE = "architect_progress.json"
+
+    def __init__(self, session_dir: str, prd_text: str, qa_log: Any, intake: Any):
+        self.path = os.path.join(session_dir, self.FILE)
+        self.inputs_sha = hashlib.sha256(json.dumps({"prd": prd_text, "qa": qa_log, "intake": intake},
+                                                    sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        data: Dict[str, Any] = {}
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                data = {}
+        if data.get("inputs_sha") != self.inputs_sha:
+            if data:
+                logger.info("Architect progress from an earlier run is for different inputs; starting fresh")
+            data = {"inputs_sha": self.inputs_sha}
+        self.data = data
+
+    @property
+    def resumed(self) -> List[str]:
+        return [k for k in self.data if k != "inputs_sha"]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def set(self, key: str, value: Any = True) -> None:
+        self.data[key] = value
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f)
+        os.replace(tmp, self.path)
+
+    def clear(self) -> None:
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+
 def _verdict_rank(verdict: Dict[str, Any]) -> Tuple[int, int]:
     """Higher is better: a pass first, then the score less the unsupported claims."""
     return (1 if verdict.get("pass") else 0,
@@ -927,9 +1008,27 @@ def _schema_tables(schema_text: str) -> Dict[str, str]:
         out.setdefault(name.lower(), tid)
     for name, tid in re.findall(r"Table:\s*(\w+)\s*\((TBL-\d+)\)", schema_text):
         out.setdefault(name.lower(), tid)
-    for name in re.findall(r"CREATE TABLE(?: IF NOT EXISTS)?\s+(\w+)", schema_text, re.IGNORECASE):
-        out.setdefault(name.lower(), "")
+    # "| **tbl_league** (TBL-01) | ..." (name, then its id in brackets)
+    for name, tid in re.findall(r"[*`]*(\w+)[*`]*\s*\((TBL-\d+)\)", schema_text):
+        out.setdefault(name.lower(), tid)
+    for m in re.finditer(r"CREATE TABLE(?: IF NOT EXISTS)?\s+(\w+)", schema_text, re.IGNORECASE):
+        name = m.group(1).lower()
+        if not out.get(name):
+            # "-- TBL-01: League ----" just above the CREATE TABLE statement
+            near = re.findall(r"TBL-\d+", schema_text[max(0, m.start() - 300):m.start()])
+            free = [t for t in near if t not in out.values()]
+            out[name] = free[-1] if free else out.get(name, "")
     return out
+
+
+def _table_stem(name: str) -> str:
+    """'tbl_league' -> 'league', 'matches' -> 'match', 'categories' -> 'category' (for matching paths to tables)."""
+    n = re.sub(r"^(?:tbl|tb|t)_", "", name.lower()).replace("-", "_")
+    if n.endswith("ies") and len(n) > 4:
+        return n[:-3] + "y"
+    if re.search(r"(?:ch|sh|ss|x|z)es$", n):
+        return n[:-2]
+    return n[:-1] if n.endswith("s") and not n.endswith("ss") else n
 
 
 _AUTH_TABLE_HINTS = {
@@ -958,7 +1057,8 @@ def _tables_for_path(path: str, tables: List[str]) -> List[str]:
     found: List[str] = []
     for seg in segs:
         for t in tables:
-            if t not in found and (seg == t or seg.rstrip("s") == t.rstrip("s")):
+            # A table prefix (tbl_) and plural forms (matches, categories) still name the same table.
+            if t not in found and (seg == t or _table_stem(seg) == _table_stem(t)):
                 found.append(t)
     for seg in segs:
         key = seg.replace("-", "").replace("_", "")
@@ -1015,6 +1115,23 @@ def api_traceability_sections(docs_dir: str) -> Tuple[str, str]:
     return api, trace
 
 
+def refresh_code_sections(docs_dir: str) -> bool:
+    """
+    Rewrites the code-owned parts of docs/architecture.md (API table, data model, feature -> endpoint -> table
+    map, team plan) from openapi.yaml, schema.md and team-plan.json. No model call. Returns True if it changed.
+    """
+    path = os.path.join(docs_dir, "architecture.md")
+    if not os.path.exists(path):
+        return False
+    _normalize_openapi_file(docs_dir)
+    old = open(path, encoding="utf-8").read()
+    new = _with_code_sections(old, docs_dir)
+    if new != old:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(new)
+    return new != old
+
+
 def team_plan_section(docs_dir: str) -> str:
     """Section 12's seat table, from docs/team-plan.json, so every seat cites its features and ADRs."""
     try:
@@ -1065,7 +1182,11 @@ def assumption_errors(doc: str, parsed_ba: Dict[str, Any]) -> List[str]:
     known, next_asm = _known_assumptions(parsed_ba)
     text = re.sub(r"[\u2010\u2011]", "-", doc)
     m = re.search(r"^## 2\.[^\n]*\n(.*?)(?=^## 3\.|\Z)", text, re.M | re.S)
-    defined = set(re.findall(r"^\s*[-*]\s*\**(ASM-\d+)\**\s*[:\u2013-]", m.group(1) if m else "", re.M))
+    # Defined = the id followed by a colon or dash and its text, in any form the model writes it: a bullet
+    # "- **ASM-03**: ...", "- **Assumption ASM-03**: ...", or a table cell "**ASM-04**: 200 matches/year". A bare
+    # citation "[ASM-03]" is not a definition. (Only the bullet form counted, so a correct section 2 failed the
+    # check three times and the whole Architect run with it.)
+    defined = set(re.findall(r"(?<!\[)\b(ASM-\d+)\**\s*[:\u2013\u2014-]\s*\**\s*[^\s\]|]", m.group(1) if m else ""))
     undefined = sorted(set(re.findall(r"ASM-\d+", text)) - set(known) - defined)
     if not undefined:
         return []
@@ -1101,7 +1222,8 @@ def generate_architecture_trd(
     adr_list: Optional[List[Dict[str, Any]]] = None,
     session_id: Optional[str] = None,
     state: Optional[Dict[str, Any]] = None,
-    part_feedback: Optional[Dict[int, List[str]]] = None
+    part_feedback: Optional[Dict[int, List[str]]] = None,
+    on_part: Optional[Callable[[int, str], None]] = None
 ) -> str:
     """
     Generates docs/architecture.md via LLM adhering to all 12 points of Appendix A.3.
@@ -1141,6 +1263,7 @@ MANDATORY APPENDIX A.3 SECTIONS:
 
 ## 3. Tech stack
 (Table: Layer, Choice, Alternatives considered, Decision [ADR-001..]. Tag unverified library versions with UNVERIFIED:)
+TOOLCHAIN LIMIT for this section: {BUILD_TOOLCHAIN_LIMIT}
 
 ## 4. Architecture overview
 (Pattern choice, component ownership, and a valid Mermaid flowchart diagram)
@@ -1256,6 +1379,8 @@ Return ONLY the markdown document."""
                                                  task_id=f"architect_trd_p{part}", max_tokens=3000)
             last_meta = meta
             texts[part] = raw_text.strip()
+            if on_part:
+                on_part(part, texts[part])
         doc = _with_code_sections("\n\n".join(texts[p] for p, _ in parts), docs_dir)
 
         is_valid, errors = validate_architecture_pre_judge(doc, prd_data, adr_list)
@@ -1356,6 +1481,87 @@ def approve_gate1_endpoint(req: Gate1ApprovalRequest):
     }
 
 
+# What the stages after Gate 1 wrote. A change to an approved PRD supersedes all of it: the Architect, Designer,
+# HR, Recruiter, Scrum Master, Tech Lead and build start again from the new PRD. The BA's and PM's files stay.
+PLAN_AFTER_GATE1_DOCS = ("architecture.md", "adr", "openapi.yaml", "schema.md", "team-plan.json",
+                         "staffing-report.md", "app-flow.md", "design-brief.md", "design-judge.json",
+                         "design-validation.json", "backlog.json", "implementation-plan.md", "readiness.md",
+                         "feasibility.md", "runbook.md", "daily-report.md", "final-report.md")
+PLAN_AFTER_GATE1_FILES = ("architect_state.json", "architect_progress.json", "designer_state.json",
+                          "gate2_state.json", "readiness_state.json", "build_state.json", "command_allowlist.json",
+                          "preview_state.json", "release_state.json", "uat_stories.json", "repo", "reports")
+JOBS_BEFORE_GATE1 = ("pm",)
+CHANGE_REQUEST_QUESTION = "Change to the approved plan: what should change?"
+
+
+# Rows of office.db that belong to the plan after Gate 1: hired agents, the Gate 2 approval, Tech Lead and
+# build reviews, backlog tasks and test runs. The token ledger (llm_calls), the event log and the owner stay.
+PLAN_AFTER_GATE1_TABLES = ("agents", "approvals", "reviews", "tasks", "test_runs")
+OFFICE_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "office.db"))
+
+
+def supersede_plan_rows(session_id: str, dest_root: str, db_path: Optional[str] = None) -> Dict[str, int]:
+    """
+    Saves this project's office.db rows of the superseded plan to <dest_root>/office_db_rows.json and deletes
+    them. Without this, the new plan showed the old Gate 2 approval and hired agents, the old readiness verdict
+    (as "invalidated" against the new documents) and the old stories' build status.
+    """
+    db_path = db_path or OFFICE_DB_PATH
+    if not os.path.exists(db_path):
+        return {}
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    saved: Dict[str, List[Dict[str, Any]]] = {}
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in PLAN_AFTER_GATE1_TABLES:
+            if table not in tables:
+                continue
+            cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+            if "project_id" not in cols:
+                continue
+            rows = [dict(r) for r in conn.execute(f"SELECT * FROM {table} WHERE project_id = ?", (session_id,))]
+            if rows:
+                saved[table] = rows
+                conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (session_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    if saved:
+        os.makedirs(dest_root, exist_ok=True)
+        with open(os.path.join(dest_root, "office_db_rows.json"), "w", encoding="utf-8") as f:
+            json.dump(saved, f, indent=2, default=str)
+    return {t: len(r) for t, r in saved.items()}
+
+
+def supersede_plan_after_gate1(session_dir: str, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Moves everything the stages after Gate 1 wrote into superseded/plan-vN/ (same layout), and their office.db
+    rows into superseded/plan-vN/office_db_rows.json, so nothing is lost and the office shows those stages as
+    not started. Returns the folder and what was moved.
+    """
+    n = 1
+    while os.path.exists(os.path.join(session_dir, "superseded", f"plan-v{n}")):
+        n += 1
+    dest_root = os.path.join(session_dir, "superseded", f"plan-v{n}")
+    moved: List[str] = []
+    items = [os.path.join("docs", d) for d in PLAN_AFTER_GATE1_DOCS] + list(PLAN_AFTER_GATE1_FILES)
+    jobs_dir = os.path.join(session_dir, "jobs")
+    if os.path.isdir(jobs_dir):
+        items += [os.path.join("jobs", f) for f in sorted(os.listdir(jobs_dir))
+                  if f.endswith(".json") and f[:-5] not in JOBS_BEFORE_GATE1]
+    for rel in items:
+        src = os.path.join(session_dir, rel)
+        if not os.path.exists(src):
+            continue
+        dst = os.path.join(dest_root, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(src, dst)
+        moved.append(rel)
+    rows = supersede_plan_rows(os.path.basename(os.path.normpath(session_dir)), dest_root, db_path)
+    return {"folder": os.path.relpath(dest_root, session_dir), "moved": moved, "db_rows": rows}
+
+
 @architect_router.post("/gate1/request-changes")
 def request_changes_gate1_endpoint(req: Gate1ChangeRequest):
     """
@@ -1379,19 +1585,43 @@ def request_changes_gate1_endpoint(req: Gate1ChangeRequest):
     docs_dir = os.path.join(session_dir, "docs")
     state_file = os.path.join(session_dir, "session_state.json")
     state = load_json(state_file, {})
-    if state.get("gate1_approved"):
-        raise HTTPException(status_code=409, detail="Gate 1 is already approved; the PRD is locked for this release.")
-    if office_jobs.status(session_id, "pm", include_result=False).get("status") == "running":
+    reopening = bool(state.get("gate1_approved"))
+    if reopening and not req.reopen_approved:
+        raise HTTPException(status_code=409, detail={
+            "error": "GATE1_APPROVED",
+            "summary": "Gate 1 is already approved. Changing the PRD now supersedes the architecture, design, "
+                       "staffing, backlog and build; send reopen_approved to confirm.",
+        })
+    busy = [j["kind"] for j in office_jobs.all_status(session_id) if j.get("status") == "running"]
+    if "pm" in busy:
         raise HTTPException(status_code=409, detail="The PM is already writing the PRD; wait for it to finish.")
+    if reopening:
+        if busy:
+            raise HTTPException(status_code=409, detail=f"Wait for these to finish first: {', '.join(busy)}.")
+        try:
+            import build_loop
+        except ImportError:
+            from engine import build_loop
+        if build_loop.get_build_state(session_id).get("thread_alive"):
+            raise HTTPException(status_code=409, detail="The build is running; stop it before changing the PRD.")
+        try:
+            import devops
+            devops.stop_preview(session_id)
+        except Exception:
+            pass
 
     now_iso = datetime.now(timezone.utc).isoformat()
     qa_file = os.path.join(session_dir, "qa_log.json")
     qa_log = load_json(qa_file, [])
     nums = [int(m.group(1)) for q in qa_log for m in [re.match(r"Q-(\d+)$", str(q.get("id", "")))] if m]
     qid = f"Q-{(max(nums) if nums else 0) + 1:03d}"
-    qa_log.append({"id": qid, "question": "Gate 1 review: what should change in the PRD?", "answer": feedback,
+    # A change to an approved plan is the client's own statement, so the PRD may cite it as a source
+    # (requirements_parser.ground_parsed_requirements). Review feedback before approval is not: the
+    # "Send back to the PM" box is pre-filled with the Judge's findings.
+    question = (CHANGE_REQUEST_QUESTION if reopening else "Gate 1 review: what should change in the PRD?")
+    qa_log.append({"id": qid, "question": question, "answer": feedback,
                    "round": max([int(q.get("round") or 0) for q in qa_log] + [0]) + 1,
-                   "timestamp": now_iso, "source": "gate1"})
+                   "timestamp": now_iso, "source": "change_request" if reopening else "gate1"})
     save_json(qa_file, qa_log)
 
     # Keep the version the client reviewed, then let the PM rebuild from the updated discovery.
@@ -1404,6 +1634,14 @@ def request_changes_gate1_endpoint(req: Gate1ChangeRequest):
             stem, ext = os.path.splitext(name)
             os.replace(src, os.path.join(folder, f"{stem}.v{version}{ext}"))
 
+    superseded = None
+    if reopening:
+        superseded = supersede_plan_after_gate1(session_dir)
+        for key in ("gate1_approval_timestamp", "gate1_client_notes", "gate1_known_issues_accepted",
+                    "gate1_judge_verdict"):
+            state.pop(key, None)
+        state["current_stage"] = "Stage 2: Plan (PM)"
+        state.setdefault("gate1_reopened", []).append({"at": now_iso, "qid": qid, "superseded": superseded["folder"]})
     state["gate1_approved"] = False
     state["gate1_status"] = "changes_requested"
     state["gate1_feedback"] = feedback
@@ -1420,6 +1658,7 @@ def request_changes_gate1_endpoint(req: Gate1ChangeRequest):
         "message": f"Recorded as {qid}. The PM is rewriting the PRD from the updated discovery; "
                    f"the previous version is kept as docs/prd.v{version}.md.",
         "feedback": feedback,
+        "superseded": superseded,
         "job": job,
         "timestamp": now_iso,
     }
@@ -1433,7 +1672,7 @@ def start_architect_endpoint(req: ArchitectSessionRequest):
     """
     session_id = req.session_id
     from main import get_session_dir, load_json, save_json
-    from judge import evaluate_architecture_with_judge
+    from judge import evaluate_architecture_with_judge, judge_round_limit
 
     session_dir = get_session_dir(session_id)
     docs_dir = os.path.join(session_dir, "docs")
@@ -1461,24 +1700,48 @@ def start_architect_endpoint(req: ArchitectSessionRequest):
     qa_log = load_json(qa_path, [])
     parsed_ba = parse_ba_data(intake_data, qa_log, prd_text, session_id=session_id)
 
-    # Stage 3 Step 11: LLM generates ADRs, Schema, OpenAPI, Team plan, Architecture TRD
-    adrs = generate_adrs(parsed_ba, prd_data, adr_dir, session_id=session_id)
-    schema_path = generate_schema_doc(parsed_ba, prd_data, docs_dir, session_id=session_id)
-    openapi_path = generate_openapi_spec(parsed_ba, prd_data, docs_dir, session_id=session_id)
+    # Stage 3 Step 11: LLM generates ADRs, Schema, OpenAPI, Team plan, Architecture TRD. Each finished part is
+    # recorded, so a run that stopped part-way continues from the last finished part.
+    progress = ArchitectProgress(session_dir, prd_text, qa_log, intake_data)
+    if progress.resumed:
+        logger.info(f"Architect: continuing an interrupted run; already finished: {sorted(progress.resumed)}")
+    adr_ids = [t["id"] for t in ADR_TOPICS]
+    adrs_done = [a for a in adr_ids if progress.get(f"adr:{a}") and os.path.exists(os.path.join(adr_dir, f"{a}.md"))]
+    adrs = generate_adrs(parsed_ba, prd_data, adr_dir, session_id=session_id,
+                         only=[a for a in adr_ids if a not in adrs_done] if adrs_done else None,
+                         on_done=lambda adr_id: progress.set(f"adr:{adr_id}"))
+    schema_path = os.path.join(docs_dir, "schema.md")
+    if not (progress.get("schema") and os.path.exists(schema_path)):
+        schema_path = generate_schema_doc(parsed_ba, prd_data, docs_dir, session_id=session_id)
+        progress.set("schema")
+    openapi_path = os.path.join(docs_dir, "openapi.yaml")
+    if not (progress.get("openapi_done") and os.path.exists(openapi_path)):
+        openapi_path = generate_openapi_spec(parsed_ba, prd_data, docs_dir, session_id=session_id,
+                                             progress=progress.get("openapi") or {},
+                                             on_progress=lambda snap: progress.set("openapi", snap))
+        progress.set("openapi_done")
     team_plan_path = generate_team_plan(parsed_ba, prd_data, docs_dir, adrs=adrs)
     with open(schema_path, "r", encoding="utf-8") as f:
         schema_text = f.read()
 
-    # Produce loop (Handbook 32): validate -> Judge -> findings back to the parts that hold them (max 2 rebuilds).
-    trd_state: Dict[str, Any] = {}
+    # Produce loop (Handbook 32): validate -> Judge -> findings back to the parts that hold them. It stops at the
+    # round limit (judge_max_rounds, default 2) or when a round scores no better than the best so far.
+    trd_state: Dict[str, Any] = {"parts": {int(k): v for k, v in (progress.get("trd_parts") or {}).items()}}
+
+    def _save_part(part: int, text: str) -> None:
+        saved = dict(progress.get("trd_parts") or {})
+        saved[str(part)] = text
+        progress.set("trd_parts", saved)
+
     part_feedback: Dict[int, List[str]] = {}
     judge_rounds: List[Dict[str, Any]] = []
+    max_rounds = judge_round_limit()
     # A rebuild can score lower than the round before it; the best round's documents are the ones kept.
     best: Optional[Tuple[Dict[str, Any], Dict[str, str], int]] = None
-    for judge_round in range(1, 4):
+    for judge_round in range(1, max_rounds + 1):
         try:
             arch_path = generate_architecture_trd(parsed_ba, prd_data, docs_dir, adr_list=adrs, session_id=session_id,
-                                                  state=trd_state, part_feedback=part_feedback)
+                                                  state=trd_state, part_feedback=part_feedback, on_part=_save_part)
         except ValueError:
             if best is None:
                 raise
@@ -1501,9 +1764,13 @@ def start_architect_endpoint(req: ArchitectSessionRequest):
                     + ", ".join(f"{sc.get('criterion')} {sc.get('score')}/{sc.get('max')}" for sc in judge_verdict.get("scores") or []
                                 if isinstance(sc, dict))
                     + f"; {len(judge_verdict.get('unsupported_claims') or [])} unsupported claims")
-        if best is None or _verdict_rank(judge_verdict) > _verdict_rank(best[0]):
+        improved = best is None or _verdict_rank(judge_verdict) > _verdict_rank(best[0])
+        if improved:
             best = (judge_verdict, _snapshot_docs(docs_dir), judge_round)
-        if judge_verdict.get("pass") or judge_verdict.get("is_degraded") or judge_round == 3:
+        if judge_verdict.get("pass") or judge_verdict.get("is_degraded") or judge_round == max_rounds:
+            break
+        if not improved:
+            logger.info(f"Architecture Judge round {judge_round} scored no better than round {best[2]}; stopping")
             break
         try:
             part_feedback, revised = revise_from_findings(judge_verdict, arch_text, parsed_ba, prd_data, docs_dir,
@@ -1537,6 +1804,7 @@ def start_architect_endpoint(req: ArchitectSessionRequest):
         "judge_verdict": judge_verdict
     }
     save_json(os.path.join(session_dir, "architect_state.json"), architect_state)
+    progress.clear()  # the run finished; a new Generate starts fresh
 
     return {
         "session_id": session_id,
@@ -1597,7 +1865,7 @@ def rejudge_architect_endpoint(req: ArchitectSessionRequest):
     """
     session_id = req.session_id
     from main import get_session_dir, load_json, save_json
-    from judge import evaluate_architecture_with_judge
+    from judge import evaluate_architecture_with_judge, judge_round_limit
 
     session_dir = get_session_dir(session_id)
     docs_dir = os.path.join(session_dir, "docs")
@@ -1636,7 +1904,8 @@ def rejudge_architect_endpoint(req: ArchitectSessionRequest):
     judge_rounds: List[Dict[str, Any]] = []
     # A rebuild can score lower than the round before it; the best round's documents are the ones kept.
     best: Optional[Tuple[Dict[str, Any], Dict[str, str], int]] = None
-    for judge_round in range(1, 4):
+    max_rounds = judge_round_limit()
+    for judge_round in range(1, max_rounds + 1):
         judge_verdict = evaluate_architecture_with_judge(
             arch_text=doc, prd_text=prd_text, parsed_ba=parsed_ba,
             rubric_path="skills/architect/rubric.json", session_id=session_id, schema_text=read("schema.md"))
@@ -1646,9 +1915,13 @@ def rejudge_architect_endpoint(req: ArchitectSessionRequest):
                     + ", ".join(f"{sc.get('criterion')} {sc.get('score')}/{sc.get('max')}" for sc in judge_verdict.get("scores") or []
                                 if isinstance(sc, dict))
                     + f"; {len(judge_verdict.get('unsupported_claims') or [])} unsupported claims")
-        if best is None or _verdict_rank(judge_verdict) > _verdict_rank(best[0]):
+        improved = best is None or _verdict_rank(judge_verdict) > _verdict_rank(best[0])
+        if improved:
             best = (judge_verdict, _snapshot_docs(docs_dir), judge_round)
-        if judge_verdict.get("pass") or judge_verdict.get("is_degraded") or judge_round == 3:
+        if judge_verdict.get("pass") or judge_verdict.get("is_degraded") or judge_round == max_rounds:
+            break
+        if not improved:
+            logger.info(f"Re-judge round {judge_round} scored no better than round {best[2]}; stopping")
             break
         try:
             part_feedback, revised = revise_from_findings(judge_verdict, doc, parsed_ba, prd_data, docs_dir,

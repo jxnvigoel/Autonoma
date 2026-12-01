@@ -204,10 +204,12 @@ def extract_prd_context(
     # 2. Features Extraction
     features: List[Dict[str, Any]] = []
     if prd_text:
-        f_blocks = re.split(r"(?=###\s*F-\d+:)", prd_text)
+        # The PM writes "### Feature F-001: Title"; older PRDs wrote "### F-001: Title". Only the second form was
+        # recognised, so the Designer saw no features: it designed one screen and no user journeys.
+        f_blocks = re.split(r"(?=###\s*(?:Feature\s+)?F-\d+:)", prd_text)
         for b in f_blocks:
-            if b.startswith("### F-"):
-                m = re.match(r"###\s*(F-\d+):\s*(.+)", b)
+            if re.match(r"###\s*(?:Feature\s+)?F-\d+:", b):
+                m = re.match(r"###\s*(?:Feature\s+)?(F-\d+):\s*(.+)", b)
                 if m:
                     fid = m.group(1).strip()
                     ftitle = m.group(2).strip()
@@ -1370,7 +1372,9 @@ OUTPUT FORMAT:
             "card", "cards", "banner", "toast", "notification", "badge", "chip", "chips",
             "invalid", "error", "success", "loading", "empty", "populated", "permission",
             "storage", "write", "read", "local", "timeout", "offline", "reset", "clear", "cancel",
-            "save", "submit", "confirm", "close", "back", "next", "previous", "filter", "sort"
+            "save", "submit", "confirm", "close", "back", "next", "previous", "filter", "sort",
+            # words of the headings this prompt itself requires ("Top Bar (Desktop Shell)", "Footer / Status Bar")
+            "desktop", "shell", "mobile", "sidebar", "navigation", "status", "footer", "database", "theme"
         }
         for token in bold_nav:
             t_clean = token.strip().lower()
@@ -1384,8 +1388,12 @@ OUTPUT FORMAT:
 
         if not attempt_errors:
             return nav_text.strip(), total_prompt_tokens, total_completion_tokens
-        else:
-            feedback_errors = attempt_errors
+        if attempt == 3 and nav_text.strip() and all("ungrounded UI element" in e for e in attempt_errors):
+            # Only a wording question is left: keep the navigation and let the Judge weigh the term, instead of
+            # failing the whole Designer stage (and every stage waiting on it) over one label.
+            logger.warning(f"Navigation kept with a wording warning after 3 attempts: {attempt_errors}")
+            return nav_text.strip(), total_prompt_tokens, total_completion_tokens
+        feedback_errors = attempt_errors
 
     raise RuntimeError(f"DESIGNER FAILED: Navigation and keyboard generation failed after 3 attempts with errors: {feedback_errors}")
 
@@ -1762,10 +1770,10 @@ def validate_design_artifacts(
     # 2. Feature Coverage Validator
     must_features = []
     if prd_text:
-        f_blocks = re.split(r"(?=###\s*F-\d+:)", prd_text)
+        f_blocks = re.split(r"(?=###\s*(?:Feature\s+)?F-\d+:)", prd_text)
         for b in f_blocks:
-            if b.startswith("### F-"):
-                m = re.match(r"###\s*(F-\d+):", b)
+            if re.match(r"###\s*(?:Feature\s+)?F-\d+:", b):
+                m = re.match(r"###\s*(?:Feature\s+)?(F-\d+):", b)
                 if m:
                     fid = m.group(1).strip()
                     prio_m = re.search(r"-\s*\*\*Priority\*\*:\s*([^\n]+)", b)

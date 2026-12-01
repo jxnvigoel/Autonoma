@@ -52,7 +52,7 @@ export const TeamPlanViewer: React.FC<TeamPlanViewerProps> = ({
         </h3>
         <p className="text-xs text-brand-body max-w-md mt-1.5 leading-relaxed">
           The HR Staffing Planner reads the Technical Architecture (§10/12 Team plan), PRD features, and estimate.json
-          to compute exact team sizing, role merging, and staggered schedules per Handbook Chapter 6.1 and 6.2.
+          to compute exact team sizing, role merging, and staggered schedules.
         </p>
 
         {canStart && onGenerate && (
@@ -233,7 +233,6 @@ export const TeamPlanViewer: React.FC<TeamPlanViewerProps> = ({
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] text-brand-body/70 mt-1 block">Handbook 6.1.4</span>
               </div>
             </div>
 
@@ -242,7 +241,7 @@ export const TeamPlanViewer: React.FC<TeamPlanViewerProps> = ({
               <div className="flex items-center justify-between">
                 <span className="font-bold text-brand-headline flex items-center gap-1.5">
                   <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>Sizing Arithmetic Basis (Handbook Chapter 6.1)</span>
+                  <span>Sizing arithmetic</span>
                 </span>
                 <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 font-semibold">
                   Assumption [ASM-01]

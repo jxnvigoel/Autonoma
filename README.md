@@ -7,25 +7,28 @@ Autonoma is a virtual AI company that turns a single client brief into a shipped
 
 ## Run it on your computer
 
-The agents run on a local model through [Ollama](https://ollama.com). No API key and no internet connection are needed once the model is downloaded.
+The agents run on Groq by default. They can also run on a local model through [Ollama](https://ollama.com).
 
 **You need**
 
 - Node.js 22.12 or newer (the current LTS from nodejs.org)
 - Python 3.9 or newer
-- Ollama, with one model downloaded:
-  - 8 GB of memory: `ollama pull qwen2.5-coder:7b` (about 4.7 GB)
-  - 16 GB of memory or more: `ollama pull qwen2.5-coder:14b` (about 9 GB, better results)
+- A Groq API key (free at console.groq.com/keys)
 
 **Set up (once)**
 
 ```
 npm install
 python3 -m pip install -r requirements.txt
+```
+
+On Windows use `python` instead of `python3`. Then copy `.env.example` to `.env` and put your key after `GROQ_API_KEY=`. Check the setup with:
+
+```
 npm run doctor
 ```
 
-On Windows use `python` instead of `python3`. `npm run doctor` checks Node, Python, Ollama and the model, and prints the exact command for anything that is missing. Run it again until it says everything is in place.
+It checks Node, Python, the key and the models, and prints the exact command for anything that is missing.
 
 **Start**
 
@@ -35,6 +38,10 @@ npm run dev
 
 The header shows "Engine Ready" and the model name when the agents can work.
 
-**What to expect from a local model**
+**Groq's free limits**
 
-A laptop model is much slower and weaker than a large cloud model. Long steps take minutes, a whole project takes many hours, and the Judge may send work back more often. Keep the first project small (for example a to-do list app), and close browsers and other heavy apps while the agents work.
+The free plan allows about 200,000 tokens a day and 8,000 tokens a minute for each model. A PRD plus an architecture can use more than that, so a run may pause and wait for the limit to reset. The app shows the wait on the agent's desk.
+
+**Running on Ollama instead**
+
+Set `"cloud_enabled": false` in `config/model_router.json`, install Ollama, and download one model: `ollama pull qwen2.5-coder:7b` (8 GB of memory) or `ollama pull qwen2.5-coder:14b` (16 GB or more). No key is needed. A laptop model is slower and weaker than Groq's large model: long steps take minutes and the Judge may send work back more often.

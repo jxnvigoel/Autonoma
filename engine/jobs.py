@@ -34,6 +34,7 @@ ACTIVITY_KEEP = 60
 _TASK_LABELS = [
     (r"^extract_requirements_json_p(\d+)", "Extracting verified requirements (part {0} of 3)"),
     (r"^generate_requirements", "Writing the requirements document"),
+    (r"^update_requirements_json", "Updating the requirements with the new answers"),
     (r"^prd_sec_1", "Writing PRD 1: app overview"),
     (r"^prd_sec_2", "Writing PRD 2: the problem"),
     (r"^prd_sec_3", "Writing PRD 3: users and personas"),
@@ -62,6 +63,7 @@ _TASK_LABELS = [
     (r"^scrum_backlog_(F-\d+)", "Scrum Master is splitting {0} into stories"),
     (r"^scrum_backlog", "Scrum Master is writing the backlog"),
     (r"^tech_lead_readiness", "Tech Lead is reviewing build readiness"),
+    (r"^resolve_", "Resolving the readiness gaps"),
 ]
 
 
@@ -206,6 +208,54 @@ def start(session_id: str, kind: str) -> Dict[str, Any]:
     return {k: v for k, v in record.items() if k != "result"}
 
 
+def resume_interrupted(stages: List[str], max_age_hours: float = 24.0,
+                       projects_dir: Optional[str] = None) -> List[str]:
+    """
+    At engine start: a stage that was running when the engine stopped (app closed, crash) is started again, so the
+    work continues without a click. Only stages that continue from their saved progress are listed in `stages`
+    (the PM reuses its saved sections, the Architect its finished parts), so resuming does not write anything
+    twice. A record older than `max_age_hours` is left for the user ("Run again"), so opening the app days later
+    does not start spending tokens on its own. Returns "<project>:<stage>" for each stage started.
+    """
+    base = projects_dir or DATA_PROJECTS_DIR
+    resumed: List[str] = []
+    if not os.path.isdir(base):
+        return resumed
+    now = datetime.now(timezone.utc)
+    for session_id in sorted(os.listdir(base)):
+        for kind in stages:
+            if kind not in _registry:
+                continue
+            path = os.path.join(base, session_id, "jobs", f"{kind}.json")
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    record = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if record.get("status") != "running":
+                continue  # only stages cut off by this restart; failed or finished ones are left alone
+            try:
+                age_h = (now - datetime.fromisoformat(str(record.get("started_at")))).total_seconds() / 3600.0
+            except ValueError:
+                continue
+            if age_h > max_age_hours:
+                logger.info(f"Not resuming {session_id}:{kind}: it started {age_h:.0f} h ago; use Run again")
+                continue
+            if projects_dir is None:
+                _read(session_id, kind)  # records the interruption before the new run starts
+            logger.info(f"Resuming {session_id}:{kind}, interrupted when the engine stopped")
+            start(session_id, kind)
+            resumed.append(f"{session_id}:{kind}")
+    return resumed
+
+
+def run_stage_now(kind: str, session_id: str) -> Any:
+    """Runs a stage in this thread (inside another job, e.g. resolving readiness gaps), exactly as its button does."""
+    if kind not in _registry:
+        raise HTTPException(status_code=404, detail=f"Unknown stage '{kind}'")
+    return _registry[kind](session_id)
+
+
 def _post_routes(app) -> Dict[str, Any]:
     """Every POST route on the app as path -> handler, including routes inside mounted or nested routers, so
     the lookup does not depend on how a FastAPI version lays out app.routes."""
@@ -213,17 +263,11 @@ def _post_routes(app) -> Dict[str, Any]:
 
     def walk(routes, prefix: str = "") -> None:
         for r in routes or []:
-            ctx_prefix = getattr(getattr(r, "include_context", None), "prefix", "") or ""
-            route_path = getattr(r, "path", "") or ""
-            path = prefix + ctx_prefix + route_path
+            path = prefix + (getattr(r, "path", "") or "")
             if getattr(r, "endpoint", None) is not None and "POST" in (getattr(r, "methods", None) or ()):
                 found.setdefault(path, r.endpoint)
             elif getattr(r, "routes", None) is not None:
                 walk(r.routes, path)
-            elif getattr(r, "original_router", None) is not None and getattr(r.original_router, "routes", None) is not None:
-                walk(r.original_router.routes, path)
-            elif getattr(r, "router", None) is not None and getattr(r.router, "routes", None) is not None:
-                walk(r.router.routes, path)
 
     walk(getattr(app, "routes", []))
     return found

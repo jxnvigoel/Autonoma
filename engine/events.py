@@ -61,7 +61,9 @@ def emit(project_id: str, type: str, actor: Optional[str] = None, task_id: Optio
 
 
 def list_events(project_id: str, after_seq: int = 0, types: Optional[List[str]] = None,
-                task_id: Optional[str] = None, limit: int = 500, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+                task_id: Optional[str] = None, limit: int = 500, db_path: Optional[str] = None,
+                newest: bool = False) -> List[Dict[str, Any]]:
+    """Events after `after_seq`, oldest first; `newest` keeps the latest `limit` of them instead of the first."""
     db_path = db_path or DEFAULT_DB_PATH
     init_events_db(db_path)
     sql = "SELECT seq, project_id, at, type, actor, task_id, data FROM events WHERE project_id = ? AND seq > ?"
@@ -72,7 +74,7 @@ def list_events(project_id: str, after_seq: int = 0, types: Optional[List[str]] 
     if task_id:
         sql += " AND task_id = ?"
         args.append(task_id)
-    sql += " ORDER BY seq ASC LIMIT ?"
+    sql += f" ORDER BY seq {'DESC' if newest else 'ASC'} LIMIT ?"
     args.append(limit)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -80,6 +82,8 @@ def list_events(project_id: str, after_seq: int = 0, types: Optional[List[str]] 
         rows = conn.execute(sql, args).fetchall()
     finally:
         conn.close()
+    if newest:
+        rows = list(reversed(rows))
     out = []
     for r in rows:
         item = dict(r)
@@ -91,11 +95,19 @@ def list_events(project_id: str, after_seq: int = 0, types: Optional[List[str]] 
     return out
 
 
+_LISTENERS: Dict[Optional[str], Any] = {}
+
+
 def llm_call_listener(db_path: Optional[str] = None):
     """
     LLM client listener that records every model call as an `llm.call` event.
     Paths resolve at call time, and only calls for an existing project are recorded.
+    One listener per database: main.py runs both as the program and as the module other files import, and a
+    second listener wrote every call twice.
     """
+    if db_path in _LISTENERS:
+        return _LISTENERS[db_path]
+
     def _listener(call: Dict[str, Any]) -> None:
         if call.get("phase", "done") != "done":
             return  # starts and waits are live progress (jobs.py), not ledger events
@@ -106,4 +118,5 @@ def llm_call_listener(db_path: Optional[str] = None):
              data={"provider": call.get("provider"), "model": call.get("model"), "usage": call.get("usage"),
                    "latency_ms": call.get("latency_ms"), "is_degraded": call.get("is_degraded")},
              db_path=db_path or DEFAULT_DB_PATH)
+    _LISTENERS[db_path] = _listener
     return _listener

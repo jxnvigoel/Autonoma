@@ -38,6 +38,7 @@ import { BuildViewer } from "./BuildViewer";
 import { useConversation } from "../../context/ConversationContext";
 import { routeLabel, useModelRoutes } from "../../lib/modelRoutes";
 import { LiveActivity } from "./LiveActivity";
+import { BuildActivity } from "./BuildActivity";
 import { InlineFeedbackBox } from "./InlineFeedbackBox";
 import { StageNotice } from "./StageNotice";
 import { JobKind } from "../../lib/engine";
@@ -100,6 +101,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     approveGate1,
     gate1Refusal,
     requestGate1Changes,
+    raiseBudget,
     generateArchitectArtifacts,
     teamPlanData,
     staffingReportContent,
@@ -116,9 +118,11 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     officeStatus,
     isScrumGenerating,
     isReadinessGenerating,
+    isResolvingGaps,
     stageDataVersion,
     generateBacklog,
     runReadinessReview,
+    resolveReadinessGaps,
     isFeasibilityRunning,
     runFeasibility,
     error: officeError,
@@ -139,7 +143,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     };
   }, []);
   const [isFullScreen, setIsFullScreen] = useState(false);
-  const [gate1FeedbackMode, setGate1FeedbackMode] = useState<"changes" | "pm" | null>(null);
+  const [gate1FeedbackMode, setGate1FeedbackMode] = useState<"changes" | "pm" | "reopen" | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const isBA = activeAgent === "ba";
@@ -202,12 +206,46 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     loadScrumAndReadiness();
   }, [sessionId, activeAgent, stageDataVersion]);
 
+  // A review or a gap fix can finish while this desk is open (started elsewhere, or after a restart): keep the
+  // verdict on screen current instead of showing an old "not ready" with a button that no longer applies.
+  useEffect(() => {
+    if (!sessionId || (activeAgent !== "tech-lead" && activeAgent !== "scrum")) return;
+    const timer = setInterval(async () => {
+      const rRes = await apiGetReadinessStatus(sessionId).catch(() => null);
+      if (rRes && mountedRef.current) {
+        setReadinessState(rRes.state);
+        setReadinessContent(rRes.content);
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [sessionId, activeAgent]);
+
+  // Gate 2, the hired team and the budget can change outside this window (another desk, a re-plan, the engine):
+  // reload them when a desk that depends on them opens, and keep them current while it is open.
+  useEffect(() => {
+    if (!sessionId || !["hr", "recruiter", "scrum", "tech-lead"].includes(activeAgent)) return;
+    fetchStage4Session(sessionId).catch(() => undefined);
+    const timer = setInterval(() => {
+      fetchStage4Session(sessionId).catch(() => undefined);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [sessionId, activeAgent, fetchStage4Session]);
+
   const handleGenerateBacklog = async () => {
     try {
       await generateBacklog();
     } catch (err: any) {
       console.error("Failed to generate backlog:", err);
       if (mountedRef.current) setOfficeError(err.message || "Failed to generate backlog. Check Gate 2 approval.");
+    }
+  };
+
+  const handleResolveReadinessGaps = async () => {
+    try {
+      await resolveReadinessGaps();
+    } catch (err: any) {
+      console.error("Failed to resolve readiness gaps:", err);
+      if (mountedRef.current) setOfficeError(err.message || "Resolving the readiness gaps failed.");
     }
   };
 
@@ -276,7 +314,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
       abbr: "HR",
       status: (officeStatus?.agents?.hr?.status ||
         (teamPlanData ? "done" : architectureContent ? "waiting-on-you" : "idle")) as AgentLiveStatus,
-      description: "Computes team sizing arithmetic, role merging, and schedules per Handbook Chapter 6.1",
+      description: "Computes team sizing, role merging, and schedules",
       outputTitle: "Staffing Plan & Requisitions",
     },
     recruiter: {
@@ -601,13 +639,20 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               hr: { kinds: ["hr"], active: isHrGenerating, title: "HR is planning the team" },
               recruiter: { kinds: ["recruiter"], active: isRecruiterGenerating, title: "Recruiter is hiring the agents" },
               scrum: { kinds: ["scrum"], active: isScrumGenerating, title: "Scrum Master is writing the backlog" },
-              "tech-lead": { kinds: ["readiness"], active: isReadinessGenerating, title: "Tech Lead is reviewing readiness" },
+              "tech-lead": {
+                kinds: ["readiness", "resolve_gaps"],
+                active: isReadinessGenerating || isResolvingGaps,
+                title: isResolvingGaps
+                  ? "Resolving the gaps: the owning stages run again, then the Tech Lead reviews again"
+                  : "Tech Lead is reviewing readiness",
+              },
             };
             const cfg = live[activeAgent];
             const stageError = isPM || isBA ? pmError || officeError : officeError;
             return (
               <>
                 {cfg && <LiveActivity sessionId={sessionId} kinds={cfg.kinds} active={cfg.active} title={cfg.title} />}
+                {(activeAgent === "engineer" || activeAgent === "qa") && <BuildActivity sessionId={sessionId} />}
                 {/* Why a stage button "did nothing": the real reason, and the way out when it is the budget. */}
                 <StageNotice
                   sessionId={sessionId}
@@ -629,6 +674,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                       recruiter: () => executeRecruiterHiring().catch(() => undefined),
                       scrum: () => handleGenerateBacklog(),
                       readiness: () => handleRunReadinessReview(),
+                      resolve_gaps: () => handleResolveReadinessGaps(),
                     };
                     run[kind]?.();
                   }}
@@ -717,6 +763,31 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   </button>
                 </div>
               )}
+              {gate1Approved && (
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setGate1FeedbackMode(gate1FeedbackMode === "reopen" ? null : "reopen")}
+                    className="px-3 py-1.5 rounded-lg border border-brand-border bg-brand-card hover:bg-brand-subtle text-brand-headline font-medium text-xs transition-colors cursor-pointer"
+                  >
+                    Change the approved plan
+                  </button>
+                </div>
+              )}
+              {gate1Approved && gate1FeedbackMode === "reopen" && (
+                <InlineFeedbackBox
+                  label="What should change? The PM rewrites the PRD, then the architecture, design, staffing, backlog and build start again from it (the current ones are kept in the project's superseded folder)."
+                  placeholder="For example: make it a web app in the browser, Python standard library backend, no Android, no Firebase."
+                  submitLabel="Re-plan"
+                  onSubmit={(text) => {
+                    if (confirm("Re-plan from Gate 1? The architecture, design, staffing, backlog and build after Gate 1 are superseded and run again, which uses tokens.")) {
+                      setGate1FeedbackMode(null);
+                      return requestGate1Changes(text, true);
+                    }
+                  }}
+                  onCancel={() => setGate1FeedbackMode(null)}
+                />
+              )}
               {!gate1Approved && gate1FeedbackMode === "changes" && (
                 <InlineFeedbackBox
                   label="What changes or clarifications are needed?"
@@ -788,7 +859,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                 <span>Stage 3 Locked: Gate 1 Client Approval Required</span>
               </div>
               <p className="text-[11px] text-brand-body leading-relaxed">
-                Handbook rule: The client must approve the PRD, scope, non-goals, and assumptions at Gate 1 before the Solution Architect can start the technical design.
+                The client must approve the PRD, scope, non-goals, and assumptions at Gate 1 before the Solution Architect can start the technical design.
               </p>
               <button
                 type="button"
@@ -839,7 +910,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                 <span>Stage 3 Locked: Gate 1 Client Approval Required</span>
               </div>
               <p className="text-[11px] text-brand-body leading-relaxed">
-                Handbook rule: The client must approve the PRD, scope, non-goals, and assumptions at Gate 1 before the UI/UX Designer can begin app flows and design briefs.
+                The client must approve the PRD, scope, non-goals, and assumptions at Gate 1 before the UI/UX Designer can begin app flows and design briefs.
               </p>
               <button
                 type="button"
@@ -1022,9 +1093,11 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                       ? "Team plan generated with sizing arithmetic. Review requisitions and coverage in the right pane."
                       : "Click 'Generate Team Plan' above to compute seat sizing from PRD and Architecture."
                     : isRecruiter
-                    ? staffingReportContent
-                      ? "Engineering team staffed and Gate 2 sign-off registered. Review org chart and budget in the right pane."
-                      : "Click 'Execute Recruiter Hiring Loop' above to staff agents and open Gate 2."
+                    ? staffingReportContent || hiredAgents.length > 0 || gate2State?.approved
+                      ? gate2State?.approved
+                        ? "The team is hired and Gate 2 is approved. The org chart, Gate 2 and the budget are in the right pane."
+                        : "The team is hired. Review the org chart and budget in the right pane, then approve Gate 2."
+                      : "Click 'Execute Recruiter Hiring Loop' to hire the team and open Gate 2."
                     : isPM
                     ? "Click 'Initialize PM & Draft PRD' or ask a question to begin."
                     : `Type a message below to talk with your ${agentMeta.role}.`}
@@ -1178,6 +1251,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               onApproveGate2={approveGate2}
               onRequestGate2Changes={requestGate2Changes}
               isApprovingGate2={isGate2Approving}
+              onRaiseBudget={raiseBudget}
             />
           ) : isScrum ? (
             <div className="h-full flex flex-col space-y-3">
@@ -1248,7 +1322,11 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                     readinessContent={readinessContent}
                     isExecutingReview={isReadinessGenerating}
                     onExecuteReview={handleRunReadinessReview}
+                    isResolvingGaps={isResolvingGaps}
+                    onResolveGaps={handleResolveReadinessGaps}
                     canStartReview={Boolean(backlogData?.stories?.length)}
+                    gate2Approved={Boolean(gate2State?.approved)}
+                    onOpenGate2={() => onSwitchAgent("recruiter")}
                     onOpenBacklog={() => setScrumViewTab("backlog")}
                     onProceedToBuild={() => {
                       setScrumViewTab("build");
@@ -1319,7 +1397,11 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                     readinessContent={readinessContent}
                     isExecutingReview={isReadinessGenerating}
                     onExecuteReview={handleRunReadinessReview}
+                    isResolvingGaps={isResolvingGaps}
+                    onResolveGaps={handleResolveReadinessGaps}
                     canStartReview={Boolean(backlogData?.stories?.length)}
+                    gate2Approved={Boolean(gate2State?.approved)}
+                    onOpenGate2={() => onSwitchAgent("recruiter")}
                     onProceedToBuild={() => setScrumViewTab("build")}
                     onOpenBacklog={() => onSwitchAgent("scrum")}
                   />

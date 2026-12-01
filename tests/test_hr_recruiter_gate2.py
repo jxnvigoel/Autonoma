@@ -177,7 +177,9 @@ class TestRecruiterTierRouterAndLeastPrivilege(unittest.TestCase):
         """
         Verify Handbook 22.4 tier mapping:
         - High: Architect, developers (backend/frontend/fullstack), Tech Lead, Judge
-        - Medium: PM, Designer, QA, Perf, DevOps
+        - Medium: PM, Designer, QA, Perf
+        - DevOps is high here: in the build it writes the walking skeleton (server, database, migrations), and on
+          the medium tier one such story used its whole 80,000-token cap three times without passing CI.
         - Low: BA relay, HR, Recruiter, Scrum
         """
         roles_map = self.router_config["roles"]
@@ -190,7 +192,7 @@ class TestRecruiterTierRouterAndLeastPrivilege(unittest.TestCase):
         self.assertEqual(roles_map["pm"], "medium")
         self.assertEqual(roles_map["designer"], "medium")
         self.assertEqual(roles_map["qa"], "medium")
-        self.assertEqual(roles_map["devops"], "medium")
+        self.assertEqual(roles_map["devops"], "high")
 
         self.assertEqual(roles_map["ba"], "low")
         self.assertEqual(roles_map["hr"], "low")
