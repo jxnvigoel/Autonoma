@@ -18,10 +18,10 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({ className = "" }) => {
       }}
       aria-label={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
       title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
-      className={`p-2 rounded-lg bg-brand-card hover:bg-brand-subtle border border-brand-border text-brand-body hover:text-brand-headline transition-colors duration-150 cursor-pointer shadow-sm active:scale-95 flex items-center justify-center ${className}`}
+      className={`w-8 h-8 rounded-lg hover:bg-brand-subtle text-brand-body hover:text-brand-headline transition-colors duration-150 cursor-pointer flex items-center justify-center ${className}`}
     >
       {theme === "light" ? (
-        <Moon className="w-4 h-4 text-brand-accent transition-transform hover:-rotate-12" />
+        <Moon className="w-4 h-4 transition-transform hover:-rotate-12" />
       ) : (
         <Sun className="w-4 h-4 text-amber-400 transition-transform hover:rotate-45" />
       )}

@@ -1,4 +1,6 @@
 import React, { useState, useMemo } from "react";
+import { RobotWorker } from "../office/RobotWorker";
+import { AGENT_COLOR } from "../office/agentLook";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   FileCheck,
@@ -157,33 +159,20 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
   const activeError = validationError || error;
 
   return (
-    <div className="min-h-full flex-1 flex flex-col items-center justify-center p-4 sm:p-6 md:p-8 bg-brand-bg text-brand-headline transition-colors duration-200">
+    <div className="min-h-full flex-1 flex flex-col items-center justify-center p-4 sm:p-6 md:p-10 bg-brand-bg text-brand-headline transition-colors duration-200">
+      <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-6 items-start">
       <motion.div
         initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: "easeOut" }}
-        className="w-full max-w-2xl bg-brand-card border border-brand-border rounded-2xl shadow-card p-6 sm:p-8 space-y-6 transition-colors duration-200"
+        className="w-full bg-brand-card border border-brand-border rounded-2xl shadow-card p-6 sm:p-8 space-y-6 transition-colors duration-200"
       >
         {/* Header / Intro */}
-        <div className="space-y-2 border-b border-brand-border/70 pb-5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-brand-accent text-brand-accent-text flex items-center justify-center shadow-xs">
-              <FileCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold tracking-tight text-brand-headline">
-                  Project Intake
-                </h2>
-                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-brand-subtle text-brand-accent border border-brand-border">
-                  Step 01 • BA Discovery
-                </span>
-              </div>
-              <p className="text-xs text-brand-body">
-                Fill in these core details to brief your Business Analyst, or resume an existing project.
-              </p>
-            </div>
-          </div>
+        <div>
+          <h2 className="text-2xl font-extrabold tracking-tight text-brand-headline">Start a new project</h2>
+          <p className="mt-1 text-sm text-brand-body">
+            Tell the Business Analyst what you want to build. Rough answers are fine: it will ask follow-up questions.
+          </p>
         </div>
 
         {/* Error Alert */}
@@ -206,7 +195,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               htmlFor="projectName"
               className="text-xs font-semibold text-brand-headline flex items-center gap-1.5"
             >
-              <Layers className="w-3.5 h-3.5 text-brand-accent" />
+              <Layers className="w-3.5 h-3.5 text-brand-link" />
               <span>Project Name</span>
               <span className="text-rose-500 text-xs">*</span>
             </label>
@@ -219,7 +208,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               value={formData.projectName}
               onChange={handleChange}
               placeholder="e.g. TaskFlow Pro, Local Artisan Marketplace"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-accent focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-link focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
             />
           </div>
 
@@ -229,7 +218,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               htmlFor="description"
               className="text-xs font-semibold text-brand-headline flex items-center gap-1.5"
             >
-              <Sparkles className="w-3.5 h-3.5 text-brand-accent" />
+              <Sparkles className="w-3.5 h-3.5 text-brand-link" />
               <span>In a sentence or two, what are you trying to build?</span>
               <span className="text-rose-500 text-xs">*</span>
             </label>
@@ -242,7 +231,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               value={formData.description}
               onChange={handleChange}
               placeholder="e.g. A fast web platform for freelance designers to send interactive invoices, collect client feedback, and track payments without paying high platform fees."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-accent focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors resize-none shadow-inner leading-relaxed"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-link focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors resize-none shadow-inner leading-relaxed"
             />
           </div>
 
@@ -252,7 +241,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               htmlFor="targetUsers"
               className="text-xs font-semibold text-brand-headline flex items-center gap-1.5"
             >
-              <Users className="w-3.5 h-3.5 text-brand-accent" />
+              <Users className="w-3.5 h-3.5 text-brand-link" />
               <span>Who will use it?</span>
               <span className="text-rose-500 text-xs">*</span>
             </label>
@@ -265,7 +254,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               value={formData.targetUsers}
               onChange={handleChange}
               placeholder="e.g. Solo freelancers, creative studios, and their direct clients"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-accent focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-link focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
             />
           </div>
 
@@ -277,7 +266,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
                 htmlFor="timeline"
                 className="text-xs font-semibold text-brand-headline flex items-center gap-1.5"
               >
-                <Calendar className="w-3.5 h-3.5 text-brand-accent" />
+                <Calendar className="w-3.5 h-3.5 text-brand-link" />
                 <span>Target timeline</span>
                 <span className="text-rose-500 text-xs">*</span>
               </label>
@@ -290,7 +279,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
                 value={formData.timeline}
                 onChange={handleChange}
                 placeholder="e.g. 6 weeks for MVP"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-accent focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-link focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
               />
             </div>
 
@@ -300,7 +289,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
                 htmlFor="budget"
                 className="text-xs font-semibold text-brand-headline flex items-center gap-1.5"
               >
-                <DollarSign className="w-3.5 h-3.5 text-brand-accent" />
+                <DollarSign className="w-3.5 h-3.5 text-brand-link" />
                 <span>Budget & running costs</span>
                 <span className="text-rose-500 text-xs">*</span>
               </label>
@@ -313,7 +302,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
                 value={formData.budget}
                 onChange={handleChange}
                 placeholder="e.g. $5,000 build, under $50/mo hosting"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-accent focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-brand-bg border border-brand-border focus:border-brand-link focus:outline-none text-xs text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
               />
             </div>
           </div>
@@ -358,16 +347,16 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
             type="button"
             disabled={isLoading || isOpeningProject}
             onClick={handleOpenPicker}
-            className="w-full py-3 px-4 rounded-xl border border-brand-border bg-brand-subtle/50 hover:bg-brand-subtle text-brand-headline text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs hover:border-brand-accent/50 disabled:opacity-50 disabled:cursor-not-allowed group"
+            className="w-full py-3 px-4 rounded-xl border border-brand-border bg-brand-subtle/50 hover:bg-brand-subtle text-brand-headline text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs hover:border-brand-link/50 disabled:opacity-50 disabled:cursor-not-allowed group"
           >
             {isOpeningProject ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin text-brand-accent" />
+                <Loader2 className="w-4 h-4 animate-spin text-brand-link" />
                 <span>Loading existing project...</span>
               </>
             ) : (
               <>
-                <FolderOpen className="w-4 h-4 text-brand-accent group-hover:scale-110 transition-transform" />
+                <FolderOpen className="w-4 h-4 text-brand-link group-hover:scale-110 transition-transform" />
                 <span>Open an existing project</span>
                 {sessions.length > 0 && (
                   <span className="ml-1 text-[10px] px-2 py-0.5 rounded-full bg-brand-card border border-brand-border text-brand-body font-mono">
@@ -379,6 +368,30 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
           </button>
         </div>
       </motion.div>
+
+      {/* What happens next */}
+      <aside className="rounded-2xl bg-brand-card border border-brand-border shadow-card overflow-hidden">
+        <RobotWorker color={AGENT_COLOR.ba} status="waiting-on-you" className="border-b border-brand-border" />
+        <div className="p-5">
+          <p className="text-[15px] font-bold text-brand-headline">What happens next</p>
+          <ol className="mt-3 space-y-3 text-[13px] text-brand-body">
+            {[
+              ["The analyst interviews you", "A few rounds of short questions in the chat."],
+              ["The team plans the project", "Requirements, product spec, architecture and design."],
+              ["You approve, then it's built", "Nothing is built before you approve the spec and the team."],
+            ].map(([t, d], i) => (
+              <li key={t} className="flex gap-3">
+                <span className="w-6 h-6 rounded-full bg-brand-link/10 text-brand-link text-xs font-bold flex items-center justify-center shrink-0">{i + 1}</span>
+                <span>
+                  <span className="block font-semibold text-brand-headline">{t}</span>
+                  {d}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </aside>
+      </div>
 
       {/* Existing Projects Picker Modal */}
       <AnimatePresence>
@@ -394,7 +407,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               {/* Modal Header */}
               <div className="p-4 sm:p-5 border-b border-brand-border/80 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-brand-subtle flex items-center justify-center text-brand-accent border border-brand-border">
+                  <div className="w-8 h-8 rounded-lg bg-brand-subtle flex items-center justify-center text-brand-link border border-brand-border">
                     <FolderOpen className="w-4 h-4" />
                   </div>
                   <div>
@@ -426,7 +439,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
                       value={pickerSearch}
                       onChange={(e) => setPickerSearch(e.target.value)}
                       placeholder="Search past projects..."
-                      className="w-full pl-9 pr-3.5 py-1.5 text-xs rounded-lg bg-brand-card border border-brand-border focus:border-brand-accent focus:outline-none text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
+                      className="w-full pl-9 pr-3.5 py-1.5 text-xs rounded-lg bg-brand-card border border-brand-border focus:border-brand-link focus:outline-none text-brand-headline placeholder:text-brand-body/50 transition-colors shadow-inner"
                     />
                   </div>
                 </div>
@@ -436,7 +449,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
               <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-2">
                 {isLoadingSessions ? (
                   <div className="py-12 flex flex-col items-center justify-center text-xs text-brand-body gap-2">
-                    <Loader2 className="w-5 h-5 animate-spin text-brand-accent" />
+                    <Loader2 className="w-5 h-5 animate-spin text-brand-link" />
                     <span>Loading past projects...</span>
                   </div>
                 ) : filteredSessions.length === 0 ? (
@@ -464,7 +477,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
                         disabled={isOpeningProject}
                         onClick={() => handleSelectProject(session.session_id)}
                         className={cn(
-                          "w-full text-left p-3 rounded-xl border border-brand-border bg-brand-bg hover:bg-brand-subtle hover:border-brand-accent/40 transition-all cursor-pointer group flex items-start gap-3 shadow-2xs active:scale-[0.99]",
+                          "w-full text-left p-3 rounded-xl border border-brand-border bg-brand-bg hover:bg-brand-subtle hover:border-brand-link/40 transition-all cursor-pointer group flex items-start gap-3 shadow-2xs active:scale-[0.99]",
                           isOpeningProject && "opacity-60 cursor-not-allowed"
                         )}
                       >
@@ -473,7 +486,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
                             "w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 transition-colors",
                             session.has_requirements || session.ready_for_requirements
                               ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                              : "bg-brand-subtle text-brand-accent group-hover:bg-brand-accent group-hover:text-brand-accent-text"
+                              : "bg-brand-subtle text-brand-link group-hover:bg-brand-link-solid group-hover:text-brand-accent-text"
                           )}
                         >
                           {session.has_requirements || session.ready_for_requirements ? (
@@ -485,7 +498,7 @@ export const IntakeForm: React.FC<IntakeFormProps> = ({
 
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-brand-headline truncate group-hover:text-brand-accent transition-colors">
+                            <span className="text-xs font-bold text-brand-headline truncate group-hover:text-brand-link transition-colors">
                               {session.project_name || "Untitled Project"}
                             </span>
                             {timeStr && (

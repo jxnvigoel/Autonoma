@@ -64,7 +64,7 @@ export const Splash: React.FC<SplashProps> = ({ onFinish, duration = 1800 }) => 
         {/* Minimal Progress Line */}
         <div className="w-24 h-1 bg-brand-border rounded-full mt-8 overflow-hidden transition-colors duration-200">
           <motion.div
-            className="h-full bg-brand-accent rounded-full"
+            className="h-full bg-brand-link-solid rounded-full"
             initial={{ width: 0 }}
             animate={{ width: "100%" }}
             transition={{ duration: duration / 1000, ease: "easeInOut" }}

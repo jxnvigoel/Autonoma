@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Markdown } from "../ui/Markdown";
 import {
   Users,
   Copy,
@@ -266,7 +267,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                     <span
                       className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
                         agent.tier === "high"
-                          ? "bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30"
+                          ? "bg-purple-500/15 text-brand-link border-purple-500/30"
                           : agent.tier === "medium"
                           ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30"
                           : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
@@ -340,7 +341,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                 </div>
 
                 <span
-                  className={`text-[10px] font-mono px-2.5 py-1 rounded font-bold uppercase ${
+                  className={`text-[10px] px-2.5 py-1 rounded font-bold uppercase ${
                     isGate2Approved
                       ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
                       : "bg-teal-500/20 text-teal-700 dark:text-teal-300"
@@ -482,7 +483,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                         type="button"
                         onClick={() => handleRaise(Math.round(limitValue))}
                         disabled={!limitValid || raising}
-                        className="px-3 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                        className="px-3 py-1 rounded-md bg-brand-accent hover:bg-brand-accent-hover text-white text-[11px] font-semibold cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                       >
                         {raising && <Loader2 className="w-3 h-3 animate-spin" />}
                         Set limit
@@ -533,7 +534,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                     <tr key={agent.id} className="hover:bg-brand-card/30 transition-colors">
                       <td className="p-3 font-bold text-brand-headline">{agent.name}</td>
                       <td className="p-3 capitalize text-brand-headline">{agent.role}</td>
-                      <td className="p-3 font-mono font-semibold uppercase">{agent.tier}</td>
+                      <td className="p-3 font-semibold uppercase">{agent.tier}</td>
                       <td className="p-3 capitalize font-mono text-[11px]">{agent.provider}</td>
                       <td className="p-3 font-mono text-[11px] text-teal-600 dark:text-teal-400">{agent.model}</td>
                       <td className="p-3 font-mono text-[11px] text-brand-body">{agent.fs_scope}</td>
@@ -552,9 +553,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
               <span>docs/staffing-report.md</span>
               <span>Markdown</span>
             </div>
-            <pre className="p-4 font-mono text-xs overflow-x-auto text-brand-headline leading-relaxed whitespace-pre-wrap">
-              {reportContent}
-            </pre>
+            <Markdown source={reportContent || ""} className="max-w-none" />
           </div>
         )}
       </div>

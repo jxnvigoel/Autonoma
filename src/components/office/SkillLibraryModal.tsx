@@ -134,7 +134,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
         {/* Header */}
         <header className="px-6 py-4 border-b border-brand-border flex items-center justify-between shrink-0 bg-brand-subtle/30">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-brand-accent/10 border border-brand-accent/20 flex items-center justify-center text-brand-accent">
+            <div className="w-10 h-10 rounded-xl bg-brand-link/10 border border-brand-link/20 flex items-center justify-center text-brand-link">
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
@@ -200,7 +200,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
               placeholder="Search packs, triggers, or roles..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-brand-subtle border border-brand-border text-xs text-brand-headline focus:outline-hidden focus:border-brand-accent"
+              className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-brand-subtle border border-brand-border text-xs text-brand-headline focus:outline-hidden focus:border-brand-link"
             />
           </div>
 
@@ -215,13 +215,13 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {/* Deterministic Detection Results (if available) */}
           {detectionResult && (
-            <div className="p-4 rounded-xl border border-brand-accent/30 bg-brand-accent/5 space-y-3">
+            <div className="p-4 rounded-xl border border-brand-link/30 bg-brand-link/5 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-brand-accent flex items-center gap-1.5">
+                <span className="text-xs font-bold text-brand-link flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4" />
                   <span>Deterministic Specialist Needs for Active Project</span>
                 </span>
-                <span className="text-[10px] font-mono bg-brand-accent/20 text-brand-accent px-2 py-0.5 rounded">
+                <span className="text-[10px] font-mono bg-brand-link/20 text-brand-link px-2 py-0.5 rounded">
                   0 LLM Tokens Consumed
                 </span>
               </div>
@@ -266,7 +266,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                       {need.evidence.map((ev, idx) => (
                         <div
                           key={idx}
-                          className="text-[11px] text-brand-body flex items-start gap-1.5 pl-2 border-l-2 border-brand-accent"
+                          className="text-[11px] text-brand-body flex items-start gap-1.5 pl-2 border-l-2 border-brand-link"
                         >
                           <strong className="font-mono text-brand-headline shrink-0">[{ev.id}]</strong>
                           <span>matched trigger <em>'{ev.trigger}'</em> in {ev.source}: "{ev.snippet}"</span>
@@ -296,7 +296,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
           {/* Loading or Error states */}
           {loading && (
             <div className="flex items-center justify-center py-12 text-xs text-brand-body gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin text-brand-accent" />
+              <RefreshCw className="w-4 h-4 animate-spin text-brand-link" />
               <span>Scanning skills/ and skills/specialists/ manifests...</span>
             </div>
           )}
@@ -313,7 +313,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
               {filteredPacks.map((pack) => (
                 <div
                   key={pack.id}
-                  className="p-4 rounded-xl border border-brand-border bg-brand-card hover:border-brand-accent/40 transition-all flex flex-col justify-between space-y-3"
+                  className="p-4 rounded-xl border border-brand-border bg-brand-card hover:border-brand-link/40 transition-all flex flex-col justify-between space-y-3"
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -324,7 +324,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                             v{pack.version}
                           </span>
                         </div>
-                        <span className="text-[10px] font-mono text-brand-accent font-semibold">
+                        <span className="text-[10px] font-mono text-brand-link font-semibold">
                           id: {pack.id}
                         </span>
                       </div>
@@ -333,7 +333,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handleAttach(pack.id, "backend")}
-                          className="text-[10px] font-semibold px-2 py-1 rounded bg-brand-subtle hover:bg-brand-accent hover:text-brand-accent-text border border-brand-border text-brand-body transition-colors cursor-pointer shrink-0"
+                          className="text-[10px] font-semibold px-2 py-1 rounded bg-brand-subtle hover:bg-brand-link-solid hover:text-brand-accent-text border border-brand-border text-brand-body transition-colors cursor-pointer shrink-0"
                           title={`Attach ${pack.id} to Backend Agent`}
                         >
                           Attach to Role
@@ -363,7 +363,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
                         {pack.triggers.keywords.slice(0, 6).map((kw) => (
                           <span
                             key={kw}
-                            className="text-[9px] font-mono px-1 py-0.2 rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20"
+                            className="text-[9px] font-mono px-1 py-0.2 rounded bg-purple-500/10 text-brand-link border border-purple-500/20"
                           >
                             {kw}
                           </span>

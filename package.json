@@ -15,6 +15,9 @@
     "build": "tsc && vite build && npm run compile:electron",
     "preview": "vite preview",
     "engine": "python3 engine/main.py",
+    "engine:bg": "bash scripts/engine-background.sh start",
+    "engine:bg:stop": "bash scripts/engine-background.sh stop",
+    "engine:bg:status": "bash scripts/engine-background.sh status",
     "postinstall": "node -e \"const fs = require('fs'), path = require('path'); const p = path.join('node_modules', 'node-pty', 'prebuilds'); if (fs.existsSync(p)) { fs.readdirSync(p).forEach(d => { const helper = path.join(p, d, 'spawn-helper'); if (fs.existsSync(helper)) { try { fs.chmodSync(helper, 0o755); } catch(e){} } }); }\"",
     "doctor": "node scripts/doctor.cjs"
   },

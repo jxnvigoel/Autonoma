@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Markdown } from "../ui/Markdown";
 import {
   Hammer,
   ShieldCheck,
@@ -199,7 +200,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
             type="button"
             disabled={!buildFinished || build?.thread_alive || busy !== null}
             onClick={() => act("beta", () => apiStartBeta(sessionId))}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
             <Activity className="w-3.5 h-3.5" /> Start Beta (Gate 3)
           </button>
@@ -207,7 +208,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
             type="button"
             disabled={!gate3?.approved || busy !== null}
             onClick={() => act("release", () => apiPrepareRelease(sessionId))}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
             <Rocket className="w-3.5 h-3.5" /> Prepare release (Gate 4)
           </button>
@@ -312,7 +313,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
       {delivered && (
         <div className="rounded-2xl border border-emerald-500/40 bg-brand-card p-4 space-y-2">
           <p className="text-xs font-bold text-emerald-600">Delivered locally to {delivered.path}</p>
-          <pre className="text-[11px] whitespace-pre-wrap text-brand-body max-h-72 overflow-y-auto">{delivered.report}</pre>
+          <Markdown source={delivered.report || ""} className="max-w-none" />
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Markdown } from "../ui/Markdown";
 import {
   Calendar,
   Users,
@@ -153,7 +154,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
             <div className="p-4 rounded-xl bg-brand-card border border-brand-border">
               <div className="flex items-center justify-between mb-4">
                 <h4 className="text-xs font-bold text-brand-headline uppercase tracking-wider flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-brand-accent" />
+                  <BarChart3 className="w-4 h-4 text-brand-link" />
                   Scheduled Timeline by Agent & Story
                 </h4>
                 <div className="flex items-center gap-3 text-[11px]">
@@ -324,9 +325,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
             >
               {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
             </button>
-            <pre className="font-mono text-xs text-brand-headline whitespace-pre-wrap">
-              {planContent || "*No implementation plan content available.*"}
-            </pre>
+            <Markdown source={planContent || "*No implementation plan content available.*"} className="max-w-none" />
           </div>
         )}
       </div>

@@ -76,7 +76,7 @@ export const GitHistory: React.FC<GitHistoryProps> = ({ sessionId, onOpenDiff, l
             title="Open this commit's changes"
           >
             <div className="flex items-start gap-1.5">
-              <GitCommit className="w-3.5 h-3.5 text-brand-accent shrink-0 mt-0.5" />
+              <GitCommit className="w-3.5 h-3.5 text-brand-link shrink-0 mt-0.5" />
               <span className="text-[11px] text-brand-headline leading-snug">{c.subject}</span>
             </div>
             <div className="pl-5 flex flex-wrap gap-x-2 text-[10px] font-mono text-brand-body">

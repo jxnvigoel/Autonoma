@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Markdown } from "../ui/Markdown";
 import {
   ShieldCheck,
   AlertTriangle,
@@ -121,7 +122,7 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
             type="button"
             onClick={onExecuteReview}
             disabled={isExecutingReview}
-            className="mt-6 px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-medium text-xs flex items-center gap-2 shadow-sm transition-all"
+            className="mt-6 px-5 py-2.5 rounded-xl bg-brand-accent hover:bg-brand-accent-hover text-white font-medium text-xs flex items-center gap-2 shadow-sm transition-all"
           >
             {isExecutingReview ? (
               <>
@@ -261,7 +262,7 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
               onClick={onResolveGaps}
               disabled={isResolvingGaps || isExecutingReview}
               title="Sends each gap back to the stage that owns it (Designer, Architect links, Scrum backlog), runs those stages again, then has the Tech Lead review again. Gaps about the requirements themselves are left for you."
-              className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-medium flex items-center gap-1.5 shadow-xs transition-all disabled:opacity-60"
+              className="px-3 py-1.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white text-xs font-medium flex items-center gap-1.5 shadow-xs transition-all disabled:opacity-60"
             >
               {isResolvingGaps ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
               <span>{isResolvingGaps ? "Resolving gaps..." : "Resolve gaps automatically"}</span>
@@ -405,9 +406,7 @@ export const ReadinessViewer: React.FC<ReadinessViewerProps> = ({
             >
               {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
             </button>
-            <pre className="font-mono text-xs text-brand-headline whitespace-pre-wrap">
-              {readinessContent || "*No readiness review content available.*"}
-            </pre>
+            <Markdown source={readinessContent || "*No readiness review content available.*"} className="max-w-none" />
           </div>
         )}
       </div>

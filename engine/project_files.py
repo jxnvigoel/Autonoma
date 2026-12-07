@@ -15,7 +15,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 ROOTS = {"repo": True, "docs": False}  # folder -> editable
-SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache"}
+# .virtualoffice holds the build's working copies, logs and app data: engine internals, not the project's code.
+SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache", ".virtualoffice", ".appdata"}
 MAX_FILE_BYTES = 1_000_000
 MAX_NODES = 5000
 

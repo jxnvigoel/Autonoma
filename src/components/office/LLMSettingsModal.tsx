@@ -179,7 +179,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 border-b border-brand-border flex items-center justify-between bg-brand-subtle/40">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-brand-accent/15 text-brand-accent flex items-center justify-center">
+            <div className="w-9 h-9 rounded-xl bg-brand-link/15 text-brand-link flex items-center justify-center">
               <Sliders className="w-5 h-5" />
             </div>
             <div>
@@ -234,7 +234,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
             onClick={() => setActiveTab("models")}
             className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === "models"
-                ? "border-brand-accent text-brand-accent font-semibold"
+                ? "border-brand-link text-brand-link font-semibold"
                 : "border-transparent text-brand-body hover:text-brand-headline"
             }`}
           >
@@ -245,7 +245,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
             onClick={() => setActiveTab("privacy")}
             className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === "privacy"
-                ? "border-brand-accent text-brand-accent font-semibold"
+                ? "border-brand-link text-brand-link font-semibold"
                 : "border-transparent text-brand-body hover:text-brand-headline"
             }`}
           >
@@ -256,7 +256,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
             onClick={() => setActiveTab("fallbacks")}
             className={`py-3 border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
               activeTab === "fallbacks"
-                ? "border-brand-accent text-brand-accent font-semibold"
+                ? "border-brand-link text-brand-link font-semibold"
                 : "border-transparent text-brand-body hover:text-brand-headline"
             }`}
           >
@@ -307,7 +307,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                 {settings?.local_only ? (
                   <>
                     <div>
-                      <span className="text-[10px] uppercase font-mono text-brand-body">Provider</span>
+                      <span className="text-[10px] uppercase text-brand-body">Provider</span>
                       <div className="flex items-center gap-1.5 mt-1 font-mono font-medium text-brand-headline">
                         <HardDrive className="w-3.5 h-3.5 text-slate-500" />
                         <span>Ollama (local, no cloud calls)</span>
@@ -315,7 +315,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                     </div>
 
                     <div>
-                      <span className="text-[10px] uppercase font-mono text-brand-body">Ollama Address</span>
+                      <span className="text-[10px] uppercase text-brand-body">Ollama Address</span>
                       <div className="flex items-center gap-1.5 mt-1 font-mono font-medium text-brand-headline truncate">
                         <HardDrive className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                         <span className="truncate">http://localhost:11434</span>
@@ -323,7 +323,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                     </div>
 
                     <div>
-                      <span className="text-[10px] uppercase font-mono text-brand-body">Installed Local Models</span>
+                      <span className="text-[10px] uppercase text-brand-body">Installed Local Models</span>
                       <div className="mt-1 font-mono font-medium text-brand-headline break-words">
                         {settings.local_models?.length
                           ? settings.local_models.map((m) => m.name).join(", ")
@@ -334,15 +334,15 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                 ) : (
                   <>
                     <div>
-                      <span className="text-[10px] uppercase font-mono text-brand-body">API Key (.env)</span>
+                      <span className="text-[10px] uppercase text-brand-body">API Key (.env)</span>
                       <div className="flex items-center gap-1.5 mt-1 font-mono font-medium text-brand-headline">
-                        <Key className="w-3.5 h-3.5 text-brand-accent" />
+                        <Key className="w-3.5 h-3.5 text-brand-link" />
                         <span>{settings?.masked_api_key || "None configured"}</span>
                       </div>
                     </div>
 
                     <div>
-                      <span className="text-[10px] uppercase font-mono text-brand-body">Default Base URL</span>
+                      <span className="text-[10px] uppercase text-brand-body">Default Base URL</span>
                       <div className="flex items-center gap-1.5 mt-1 font-mono font-medium text-brand-headline truncate">
                         <Cloud className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                         <span className="truncate">https://api.groq.com/openai/v1</span>
@@ -350,7 +350,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                     </div>
 
                     <div>
-                      <span className="text-[10px] uppercase font-mono text-brand-body">Fallback Provider</span>
+                      <span className="text-[10px] uppercase text-brand-body">Fallback Provider</span>
                       <div className="flex items-center gap-1.5 mt-1 font-mono font-medium text-brand-headline">
                         <HardDrive className="w-3.5 h-3.5 text-slate-500" />
                         <span>Ollama ({localModel})</span>
@@ -363,7 +363,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
               {/* Role Configuration Table */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-brand-headline font-mono">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-brand-headline">
                     Agent Role Model Assignments
                   </h3>
                   <span className="text-[11px] text-brand-body">
@@ -420,7 +420,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                                   provider: e.target.value as "groq" | "ollama",
                                 })
                               }
-                              className="px-2.5 py-1.5 rounded-lg bg-brand-subtle border border-brand-border text-xs text-brand-headline focus:ring-1 focus:ring-brand-accent outline-hidden cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-lg bg-brand-subtle border border-brand-border text-xs text-brand-headline focus:ring-1 focus:ring-brand-link outline-hidden cursor-pointer"
                             >
                               <option value="groq">Groq (Cloud)</option>
                               <option value="ollama">Ollama (Local)</option>
@@ -439,7 +439,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                                 disabled={isSaving}
                                 value={cfg.model}
                                 onChange={(e) => handleRoleChange(roleKey, { model: e.target.value })}
-                                className="px-2.5 py-1.5 rounded-lg bg-brand-subtle border border-brand-border text-xs text-brand-headline focus:ring-1 focus:ring-brand-accent outline-hidden cursor-pointer max-w-[240px]"
+                                className="px-2.5 py-1.5 rounded-lg bg-brand-subtle border border-brand-border text-xs text-brand-headline focus:ring-1 focus:ring-brand-link outline-hidden cursor-pointer max-w-[240px]"
                               >
                                 {settings?.available_models && settings.available_models.length > 0 ? (
                                   settings.available_models.map((m) => (
@@ -472,7 +472,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                                   temperature: parseFloat(e.target.value),
                                 })
                               }
-                              className="w-full accent-brand-accent cursor-pointer"
+                              className="w-full accent-brand-link cursor-pointer"
                             />
                           </div>
                         </div>
@@ -506,7 +506,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                     onClick={() => handleToggleLocalOnly(!settings?.local_only)}
                     disabled={isSaving}
                     className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                      settings?.local_only ? "bg-brand-accent" : "bg-slate-300 dark:bg-slate-700"
+                      settings?.local_only ? "bg-brand-link-solid" : "bg-slate-300 dark:bg-slate-700"
                     }`}
                   >
                     <span
@@ -536,7 +536,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
               {/* API Key Security Notice */}
               <div className="p-4 rounded-xl bg-brand-subtle/30 border border-brand-border space-y-2 text-brand-body">
                 <div className="flex items-center gap-2 font-bold text-brand-headline text-xs">
-                  <Lock className="w-4 h-4 text-brand-accent" />
+                  <Lock className="w-4 h-4 text-brand-link" />
                   <span>Zero-Leak Credential Guarantee</span>
                 </div>
                 <p className="text-[11px] leading-relaxed">
@@ -560,7 +560,7 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
               </div>
 
               <div className="space-y-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-brand-headline font-mono">
+                <span className="text-xs font-bold uppercase tracking-wider text-brand-headline">
                   Recent Fallback Events ({settings?.recent_fallbacks?.length || 0})
                 </span>
 

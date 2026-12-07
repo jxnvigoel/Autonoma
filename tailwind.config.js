@@ -11,8 +11,8 @@ export default {
         // Theme colours are CSS variables (light/dark). Tailwind cannot add transparency to a variable on
         // its own, so classes like bg-brand-accent/10 produced no CSS; color-mix makes them work.
         brand: Object.fromEntries(
-          ["bg", "card", "card-alt", "accent", "accent-hover", "accent-text", "headline", "body", "border",
-           "subtle", "subtle-hover", "muted", "surface"].map((name) => [
+          ["bg", "card", "card-alt", "accent", "accent-hover", "accent-text", "link", "link-hover", "link-solid", "headline", "body",
+           "border", "subtle", "subtle-hover", "muted", "surface", "spot-red", "spot-green", "spot-blue", "spot-yellow"].map((name) => [
             name,
             ({ opacityValue }) =>
               opacityValue === undefined || opacityValue === "1"
@@ -23,6 +23,14 @@ export default {
       },
       boxShadow: {
         card: "var(--color-card-shadow)",
+        "card-hover": "var(--color-card-shadow-hover)",
+      },
+      // Crisper corners, closer to zoho.com's cards and buttons than Tailwind's default rounding.
+      borderRadius: {
+        lg: "6px",
+        xl: "8px",
+        "2xl": "10px",
+        "3xl": "14px",
       },
     },
   },

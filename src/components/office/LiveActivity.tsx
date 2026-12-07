@@ -54,10 +54,10 @@ export const LiveActivity: React.FC<LiveActivityProps> = ({ sessionId, kinds, ac
   const done = (job?.activity || []).filter((a) => a.phase === "done").slice(-6).reverse();
 
   return (
-    <div className="m-4 rounded-xl border border-brand-accent/30 bg-brand-accent/5 p-3 text-xs space-y-2" aria-live="polite">
+    <div className="m-4 rounded-xl border border-brand-link/30 bg-brand-link/5 p-3 text-xs space-y-2" aria-live="polite">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2 font-bold text-brand-headline">
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-accent" />
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-link" />
           {title}
         </span>
         <span className="font-mono text-[10px] text-brand-body">
@@ -88,7 +88,7 @@ export const LiveActivity: React.FC<LiveActivityProps> = ({ sessionId, kinds, ac
                 {[0, 1, 2].map((d) => (
                   <motion.span
                     key={d}
-                    className="w-1 h-1 rounded-full bg-brand-accent"
+                    className="w-1 h-1 rounded-full bg-brand-link-solid"
                     animate={{ opacity: [0.3, 1, 0.3] }}
                     transition={{ duration: 1.1, repeat: Infinity, delay: d * 0.15 }}
                   />

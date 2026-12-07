@@ -60,7 +60,7 @@ export const TeamPlanViewer: React.FC<TeamPlanViewerProps> = ({
             type="button"
             onClick={onGenerate}
             disabled={isGenerating}
-            className="mt-6 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="mt-6 px-4 py-2.5 rounded-xl bg-brand-accent hover:bg-brand-accent-hover text-white font-semibold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {isGenerating ? (
               <>
@@ -243,7 +243,7 @@ export const TeamPlanViewer: React.FC<TeamPlanViewerProps> = ({
                   <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
                   <span>Sizing arithmetic</span>
                 </span>
-                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 font-semibold">
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-brand-link border border-indigo-500/30 font-semibold">
                   Assumption [ASM-01]
                 </span>
               </div>
@@ -256,7 +256,7 @@ export const TeamPlanViewer: React.FC<TeamPlanViewerProps> = ({
 
             {/* Requisitions Quick Preview */}
             <div className="space-y-2">
-              <h4 className="text-xs font-bold text-brand-headline uppercase tracking-wider font-mono">
+              <h4 className="text-xs font-bold text-brand-headline uppercase tracking-wider">
                 Staffed Requisitions Schedule
               </h4>
               <div className="space-y-2">
@@ -362,7 +362,7 @@ export const TeamPlanViewer: React.FC<TeamPlanViewerProps> = ({
             </div>
 
             <div className="space-y-2">
-              <span className="text-xs font-bold text-brand-headline uppercase tracking-wider font-mono">
+              <span className="text-xs font-bold text-brand-headline uppercase tracking-wider">
                 Assigned Features ({teamPlan.features_covered?.length || 0})
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">

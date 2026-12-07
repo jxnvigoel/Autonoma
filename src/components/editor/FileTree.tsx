@@ -260,7 +260,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                       if (e.key === "Escape") setRenameState(null);
                     }}
                     autoFocus
-                    className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-accent text-xs font-mono text-brand-headline focus:outline-none"
+                    className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-link text-xs font-mono text-brand-headline focus:outline-none"
                   />
                   <button
                     onClick={submitRename}
@@ -360,7 +360,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   style={{ paddingLeft: `${(depth + 1) * 14 + 8}px` }}
                 >
                   {creationState.type === "file" ? (
-                    <FilePlus className="w-3.5 h-3.5 text-brand-accent shrink-0" />
+                    <FilePlus className="w-3.5 h-3.5 text-brand-link shrink-0" />
                   ) : (
                     <FolderPlus className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   )}
@@ -376,7 +376,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                       if (e.key === "Escape") setCreationState(null);
                     }}
                     autoFocus
-                    className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-accent text-xs font-mono text-brand-headline focus:outline-none"
+                    className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-link text-xs font-mono text-brand-headline focus:outline-none"
                   />
                   <button
                     onClick={submitCreation}
@@ -408,7 +408,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
         className={cn(
           "group/item flex items-center justify-between px-2 py-1 rounded-md text-xs font-mono transition-all cursor-pointer relative",
           isSelected
-            ? "bg-brand-accent/15 text-brand-accent font-semibold border-l-2 border-brand-accent"
+            ? "bg-brand-link/15 text-brand-link font-semibold border-l-2 border-brand-link"
             : "text-brand-body hover:text-brand-headline hover:bg-brand-subtle/60"
         )}
         style={{ paddingLeft: `${depth * 14 + 18}px` }}
@@ -430,7 +430,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                   if (e.key === "Escape") setRenameState(null);
                 }}
                 autoFocus
-                className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-accent text-xs font-mono text-brand-headline focus:outline-none"
+                className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-link text-xs font-mono text-brand-headline focus:outline-none"
               />
               <button
                 onClick={submitRename}
@@ -550,7 +550,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
             onClick={onOpenFolder}
             className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-brand-subtle hover:bg-brand-subtle-hover text-brand-headline border border-brand-border text-xs font-medium transition-all shadow-xs cursor-pointer active:scale-98"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-brand-accent" />
+            <FolderOpen className="w-3.5 h-3.5 text-brand-link" />
             <span>Open Folder...</span>
           </button>
         </div>
@@ -559,7 +559,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
         {creationState?.targetDirPath === rootPath && (
           <div className="flex items-center gap-1 py-1 px-2 rounded bg-brand-subtle/50 mb-1">
             {creationState.type === "file" ? (
-              <FilePlus className="w-3.5 h-3.5 text-brand-accent shrink-0" />
+              <FilePlus className="w-3.5 h-3.5 text-brand-link shrink-0" />
             ) : (
               <FolderPlus className="w-3.5 h-3.5 text-amber-500 shrink-0" />
             )}
@@ -575,7 +575,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
                 if (e.key === "Escape") setCreationState(null);
               }}
               autoFocus
-              className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-accent text-xs font-mono text-brand-headline focus:outline-none"
+              className="flex-1 bg-brand-bg px-1.5 py-0.5 rounded border border-brand-link text-xs font-mono text-brand-headline focus:outline-none"
             />
             <button
               onClick={submitCreation}

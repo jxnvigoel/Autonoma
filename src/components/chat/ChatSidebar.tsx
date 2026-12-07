@@ -121,7 +121,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         {isOpen && (
           <div className="px-2 py-1.5 flex items-center justify-between text-[11px] font-semibold text-brand-body uppercase tracking-wider">
             <span className="flex items-center gap-1.5">
-              <Layers className="w-3 h-3 text-brand-accent" />
+              <Layers className="w-3 h-3 text-brand-link" />
               <span>Past Conversations</span>
             </span>
             <span className="text-[10px] bg-brand-subtle px-1.5 py-0.5 rounded text-brand-body font-mono">
@@ -132,7 +132,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
 
         {isLoadingSessions && sessions.length === 0 ? (
           <div className="py-8 flex flex-col items-center justify-center text-xs text-brand-body gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-brand-accent" />
+            <Loader2 className="w-4 h-4 animate-spin text-brand-link" />
             {isOpen && <span>Loading sessions...</span>}
           </div>
         ) : sessions.length === 0 ? (
@@ -161,7 +161,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                   "w-full text-left rounded-xl transition-all cursor-pointer group flex items-center gap-2.5",
                   isOpen ? "px-3 py-2.5" : "p-2 justify-center",
                   isActive
-                    ? "bg-brand-accent/15 text-brand-headline border border-brand-accent/30 font-medium shadow-xs"
+                    ? "bg-brand-link/15 text-brand-headline border border-brand-link/30 font-medium shadow-xs"
                     : "text-brand-body hover:text-brand-headline hover:bg-brand-subtle/80 border border-transparent"
                 )}
               >
@@ -171,7 +171,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                     s.has_requirements || s.ready_for_requirements
                       ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
                       : isActive
-                      ? "bg-brand-accent text-brand-accent-text"
+                      ? "bg-brand-link-solid text-brand-accent-text"
                       : "bg-brand-subtle text-brand-body group-hover:text-brand-headline"
                   )}
                 >

@@ -172,7 +172,7 @@ export const BacklogViewer: React.FC<BacklogViewerProps> = ({
           {onProceedToPlan && (
             <button
               onClick={onProceedToPlan}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium flex items-center gap-1.5 shadow-xs transition-all"
+              className="px-3 py-1.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white text-xs font-medium flex items-center gap-1.5 shadow-xs transition-all"
             >
               <span>View Plan</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -190,7 +190,7 @@ export const BacklogViewer: React.FC<BacklogViewerProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search by ID, title, owner..."
-            className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-brand-card border border-brand-border text-xs text-brand-headline placeholder:text-brand-muted focus:outline-hidden focus:ring-1 focus:ring-brand-accent"
+            className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-brand-card border border-brand-border text-xs text-brand-headline placeholder:text-brand-muted focus:outline-hidden focus:ring-1 focus:ring-brand-link"
           />
         </div>
 
@@ -222,7 +222,7 @@ export const BacklogViewer: React.FC<BacklogViewerProps> = ({
                 className={`p-4 rounded-xl bg-brand-card border transition-all flex flex-col justify-between ${
                   s.id === "ST-001"
                     ? "border-amber-500/50 shadow-sm ring-1 ring-amber-500/20"
-                    : "border-brand-border hover:border-brand-accent/40"
+                    : "border-brand-border hover:border-brand-link/40"
                 }`}
               >
                 <div>

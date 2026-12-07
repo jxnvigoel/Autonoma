@@ -58,7 +58,8 @@ class SandboxTest(unittest.TestCase):
     def test_role_write_scope(self):
         qa = Sandbox(self.root, "qa", {}, log_dir=os.path.join(self.tmp, "logs"))
         self.assertFalse(qa.call("write_file", {"path": "src/app.py", "content": "x"})[0])
-        self.assertTrue(qa.call("write_file", {"path": "tests/test_x.py", "content": "x"})[0])
+        self.assertTrue(qa.call("write_file", {"path": "tests/test_qa_st001.py", "content": "x"})[0])
+        self.assertFalse(qa.call("write_file", {"path": "tests/test_x.py", "content": "x"})[0])  # developers' tests
         reviewer = Sandbox(self.root, "tech-lead", {}, log_dir=os.path.join(self.tmp, "logs"), write_scope=[])
         self.assertFalse(reviewer.call("write_file", {"path": "tests/a.py", "content": "x"})[0])
 

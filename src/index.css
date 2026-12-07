@@ -3,37 +3,56 @@
 @tailwind utilities;
 
 :root {
-  --color-bg: #F7F7F5;
+  /* Light: a clean white workspace in the style of zoho.com: near-black headlines, red primary actions,
+     blue links and selections, hairline borders and soft shadows. */
+  --color-bg: #FFFFFF;
   --color-card: #FFFFFF;
-  --color-card-alt: #FCFCFB;
-  --color-card-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  --color-accent: #2E2E5C;
-  --color-accent-hover: #242449;
+  --color-card-alt: #F9FAFB;
+  --color-card-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --color-card-shadow-hover: 0 8px 24px rgba(16, 24, 40, 0.10);
+  --color-accent: #E42527;
+  --color-accent-hover: #C41C1F;
   --color-accent-text: #FFFFFF;
-  --color-headline: #1A1A1A;
-  --color-body: #5A5A5A;
-  --color-border: #E8E8E4;
-  --color-subtle: #EBEBE8;
-  --color-subtle-hover: #F0F0ED;
-  --color-muted: #8A8A8A;
-  --color-surface: #F2F2EF;
+  --color-link: #1A6BCC;
+  --color-link-hover: #1557A8;
+  --color-link-solid: #1A6BCC;
+  --color-headline: #111111;
+  --color-body: #4A4F57;
+  --color-border: #E4E7EC;
+  --color-subtle: #F2F4F7;
+  --color-subtle-hover: #EAEDF1;
+  --color-muted: #8A9099;
+  --color-surface: #F7F8FA;
+  /* Four product colours for icons and highlights. */
+  --color-spot-red: #E42527;
+  --color-spot-green: #089949;
+  --color-spot-blue: #226DB4;
+  --color-spot-yellow: #F9B21D;
 }
 
 .dark {
-  --color-bg: #15151D;
-  --color-card: #1E1E29;
-  --color-card-alt: #242432;
-  --color-card-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-  --color-accent: #7A7AC9;
-  --color-accent-hover: #6969B8;
+  --color-bg: #0D0F13;
+  --color-card: #161A20;
+  --color-card-alt: #1B2028;
+  --color-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --color-card-shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --color-accent: #E0363A;
+  --color-accent-hover: #C92A2E;
   --color-accent-text: #FFFFFF;
-  --color-headline: #F0F0F0;
-  --color-body: #A0A0A8;
-  --color-border: #2A2A38;
-  --color-subtle: #252533;
-  --color-subtle-hover: #2C2C3C;
-  --color-muted: #75757F;
-  --color-surface: #1A1A24;
+  --color-link: #5BA4FF;
+  --color-link-hover: #84BBFF;
+  --color-link-solid: #2A6FD8;
+  --color-headline: #F3F5F8;
+  --color-body: #AAB2BE;
+  --color-border: #262C35;
+  --color-subtle: #1E232B;
+  --color-subtle-hover: #252B34;
+  --color-muted: #77808D;
+  --color-surface: #11141A;
+  --color-spot-red: #F05252;
+  --color-spot-green: #2FBF71;
+  --color-spot-blue: #4C9AFF;
+  --color-spot-yellow: #F9C23C;
 }
 
 @layer base {
@@ -41,7 +60,8 @@
     margin: 0;
     background-color: var(--color-bg);
     color: var(--color-headline);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    letter-spacing: -0.005em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     user-select: none;
@@ -51,4 +71,61 @@
   input, textarea, [contenteditable="true"] {
     user-select: text;
   }
+}
+
+@layer base {
+  h1, h2, h3 {
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-link) 25%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
+  }
+
+  /* Thin, quiet scrollbars. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border) transparent;
+  }
+}
+
+@keyframes slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+/* Robot agents (RobotWorker.tsx) */
+.robot-type-l, .robot-type-r, .robot-bob, .robot-blink, .robot-float, .robot-steam, .robot-bounce, .robot-zz, .robot-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.robot-type-l { animation: robot-type 0.45s ease-in-out infinite; }
+.robot-type-r { animation: robot-type 0.45s ease-in-out 0.22s infinite; }
+.robot-bob { animation: robot-bob 2.6s ease-in-out infinite; }
+.robot-blink { animation: robot-blink 3.8s infinite; }
+.robot-pulse { animation: robot-pulse 1.6s ease-in-out infinite; }
+.robot-float { animation: robot-float 2.2s ease-in infinite; opacity: 0; }
+.robot-float-2 { animation-delay: 0.7s; }
+.robot-float-3 { animation-delay: 1.4s; }
+.robot-steam { animation: robot-steam 2.4s ease-in-out infinite; }
+.robot-steam-2 { animation-delay: 1.2s; }
+.robot-bounce { animation: robot-bounce 1.6s ease-in-out infinite; }
+.robot-zz { animation: robot-zz 3s ease-in-out infinite; }
+.robot-zz-2 { animation-delay: 1.5s; }
+@keyframes robot-type { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+@keyframes robot-bob { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(1px) rotate(-2deg); } }
+@keyframes robot-blink { 0%, 90%, 100% { transform: scaleY(1); } 94% { transform: scaleY(0.1); } }
+@keyframes robot-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@keyframes robot-float { 0% { transform: translateY(0); opacity: 0; } 15% { opacity: 1; } 100% { transform: translateY(-26px); opacity: 0; } }
+@keyframes robot-steam { 0% { transform: translateY(2px); opacity: 0; } 40% { opacity: 0.8; } 100% { transform: translateY(-6px); opacity: 0; } }
+@keyframes robot-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes robot-zz { 0% { transform: translate(0, 2px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translate(3px, -6px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .robot-type-l, .robot-type-r, .robot-bob, .robot-blink, .robot-pulse, .robot-float, .robot-steam, .robot-bounce, .robot-zz { animation: none; }
+  .robot-float { opacity: 0.8; }
 }

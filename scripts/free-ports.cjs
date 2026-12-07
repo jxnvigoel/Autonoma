@@ -25,6 +25,15 @@ try {
   // ps unavailable: the port checks below still apply
 }
 
+// The engine started by scripts/engine-background.sh runs on purpose without a window; it is kept.
+function backgroundEnginePid() {
+  try {
+    return require("fs").readFileSync(path.join(__dirname, "..", "data", "engine-background.pid"), "utf-8").trim();
+  } catch {
+    return "";
+  }
+}
+
 const PORTS = [
   { port: 5173, name: "Vite dev server", ours: /[\\/]vite(\.js)?(\s|$)|node_modules[\\/]vite[\\/]/ },
   { port: 8765, name: "Python engine", ours: /engine[\\/]main\.py/ },
@@ -47,7 +56,9 @@ for (const { port, name, ours } of PORTS) {
     } catch {
       continue; // exited in the meantime
     }
-    if (ours.test(command)) {
+    if (port === 8765 && pid === backgroundEnginePid()) {
+      console.log(`[dev] Using the background engine (pid ${pid}); stop it with: npm run engine:bg:stop`);
+    } else if (ours.test(command)) {
       try {
         process.kill(Number(pid), "SIGKILL");
         console.log(`[dev] Stopped a leftover ${name} from an earlier run (pid ${pid}, port ${port}).`);

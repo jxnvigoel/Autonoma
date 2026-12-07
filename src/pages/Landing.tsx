@@ -1,20 +1,11 @@
 import React, { useRef } from "react";
-import {
-  ArrowRight,
-  ChevronDown,
-  ShieldCheck,
-  Cpu,
-  Layers,
-  Users,
-  CheckCircle2,
-  Lock,
-  Briefcase,
-  FileCheck,
-  Code2,
-} from "lucide-react";
+import { ArrowRight, Check, CheckCircle2, FileText, HardDrive, MessageSquare, ShieldCheck, Sparkles } from "lucide-react";
 import { EngineStatus } from "../lib/engine";
 import { StatusBadge } from "../components/StatusBadge";
 import { ThemeToggle } from "../components/ThemeToggle";
+import { RobotWorker } from "../components/office/RobotWorker";
+import { AGENT_COLOR, ROLE_DESC, ROLE_ICON } from "../components/office/agentLook";
+import { AgentRoleKey } from "../components/office/AgentAvatars";
 
 interface LandingProps {
   onStart: () => void;
@@ -23,368 +14,321 @@ interface LandingProps {
   onRefreshStatus?: () => void;
 }
 
-const pipelineSteps = [
-  {
-    step: "01",
-    role: "Business Analyst",
-    abbr: "BA",
-    icon: FileCheck,
-    desc: "Dissects the client brief, clarifies requirements, and structures clear user stories and project milestones.",
-  },
-  {
-    step: "02",
-    role: "Product Manager",
-    abbr: "PM",
-    icon: Briefcase,
-    desc: "Translates requirements into actionable specs, sprint roadmaps, and prioritized task backlogs.",
-  },
-  {
-    step: "03",
-    role: "Team Coordinator",
-    abbr: "HR",
-    icon: Users,
-    desc: "Aligns role specializations and prepares agent prompts tailored specifically to your project requirements.",
-  },
-  {
-    step: "04",
-    role: "Software Architect",
-    abbr: "ARCH",
-    icon: Layers,
-    desc: "Designs system architecture blueprints, database schemas, component hierarchies, and API contracts.",
-  },
-  {
-    step: "05",
-    role: "Software Engineer",
-    abbr: "ENG",
-    icon: Code2,
-    desc: "Writes clean, modular, and functional production code to implement the planned features.",
-  },
-  {
-    step: "06",
-    role: "Quality Assurance",
-    abbr: "QA",
-    icon: ShieldCheck,
-    desc: "Validates acceptance criteria, stress-tests edge cases, and verifies stability before project delivery.",
-  },
+const TEAM: { role: AgentRoleKey; name: string }[] = [
+  { role: "ba", name: "Business Analyst" },
+  { role: "pm", name: "Product Manager" },
+  { role: "architect", name: "Solution Architect" },
+  { role: "designer", name: "UI/UX Designer" },
+  { role: "hr", name: "Staffing Planner" },
+  { role: "recruiter", name: "Technical Recruiter" },
+  { role: "scrum", name: "Scrum Master" },
+  { role: "tech-lead", name: "Tech Lead" },
+  { role: "engineer", name: "Software Engineer" },
+  { role: "qa", name: "Quality Assurance" },
 ];
 
-export const Landing: React.FC<LandingProps> = ({
-  onStart,
-  status,
-  isCheckingStatus = false,
-  onRefreshStatus,
-}) => {
-  const learnMoreRef = useRef<HTMLDivElement>(null);
+const PHASES: { title: string; who: string; gives: string; you?: string }[] = [
+  { title: "Discovery", who: "Business Analyst", gives: "Requirements", you: "Answer a few questions" },
+  { title: "Requirements", who: "Product Manager", gives: "Product spec (PRD)", you: "Approve it (Gate 1)" },
+  { title: "Architecture & design", who: "Architect, Designer", gives: "Architecture, API, screens" },
+  { title: "Team", who: "Staffing Planner, Recruiter", gives: "The build team and budget", you: "Approve it (Gate 2)" },
+  { title: "Plan", who: "Scrum Master, Tech Lead", gives: "User stories, readiness check" },
+  { title: "Build & test", who: "Engineers, QA, Judge", gives: "Working, tested code" },
+];
 
-  const scrollToLearnMore = () => {
-    learnMoreRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
+const Section: React.FC<{ id?: string; eyebrow: string; title: string; lead?: string; className?: string; children: React.ReactNode }> = ({
+  id,
+  eyebrow,
+  title,
+  lead,
+  className = "",
+  children,
+}) => (
+  <section id={id} className={`px-6 py-20 border-t border-brand-border ${className}`}>
+    <div className="max-w-6xl mx-auto">
+      <p className="text-xs font-bold uppercase tracking-wider text-brand-accent">{eyebrow}</p>
+      <h2 className="mt-2 text-3xl sm:text-4xl font-extrabold tracking-tight text-brand-headline max-w-2xl">{title}</h2>
+      {lead && <p className="mt-3 text-base text-brand-body max-w-2xl leading-relaxed">{lead}</p>}
+      <div className="mt-10">{children}</div>
+    </div>
+  </section>
+);
+
+/** The home page: what Autonoma is, how a project moves through it, the team, and what the client controls. */
+export const Landing: React.FC<LandingProps> = ({ onStart, status, isCheckingStatus = false, onRefreshStatus }) => {
+  const howRef = useRef<HTMLDivElement>(null);
+  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
 
   return (
-    <div className="min-h-screen bg-brand-bg text-brand-headline flex flex-col selection:bg-brand-accent selection:text-brand-accent-text transition-colors duration-200">
-      {/* Clean Navigation Bar */}
-      <header className="sticky top-0 z-40 bg-brand-bg/90 backdrop-blur-sm border-b border-brand-border px-6 py-4 transition-colors duration-200">
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-brand-accent text-brand-accent-text flex items-center justify-center font-bold text-sm shadow-sm transition-colors duration-200">
-              A
+    <div className="min-h-screen bg-brand-bg text-brand-headline flex flex-col">
+      {/* Top bar */}
+      <header className="sticky top-0 z-40 h-16 bg-brand-card/90 backdrop-blur border-b border-brand-border px-6">
+        <div className="max-w-6xl mx-auto h-full flex items-center justify-between gap-4">
+          <div className="flex items-center gap-8">
+            <div className="flex items-center gap-2.5">
+              <span className="w-8 h-8 rounded-lg bg-brand-accent text-brand-accent-text flex items-center justify-center font-extrabold text-sm">A</span>
+              <span className="text-[17px] font-extrabold tracking-tight">Autonoma</span>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-base font-bold text-brand-headline tracking-tight transition-colors duration-200">
-                Autonoma
-              </span>
-              <span className="hidden sm:inline-block text-[11px] font-medium text-brand-body bg-brand-subtle px-2.5 py-0.5 rounded-full transition-colors duration-200">
-                Local Desktop
-              </span>
-            </div>
+            <nav className="hidden md:flex items-center gap-6 text-[13px] font-medium text-brand-body">
+              <button type="button" onClick={() => scrollTo("how")} className="hover:text-brand-headline cursor-pointer">How it works</button>
+              <button type="button" onClick={() => scrollTo("team")} className="hover:text-brand-headline cursor-pointer">The team</button>
+              <button type="button" onClick={() => scrollTo("control")} className="hover:text-brand-headline cursor-pointer">Your control</button>
+            </nav>
           </div>
-
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5">
             {status !== undefined && onRefreshStatus && (
               <div className="hidden md:block">
-                <StatusBadge
-                  status={status}
-                  isChecking={isCheckingStatus}
-                  onRefresh={onRefreshStatus}
-                />
+                <StatusBadge status={status} isChecking={isCheckingStatus} onRefresh={onRefreshStatus} />
               </div>
             )}
             <ThemeToggle />
             <button
+              type="button"
               onClick={onStart}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-brand-accent-text text-xs font-semibold shadow-sm transition-all duration-150 active:scale-95 cursor-pointer"
+              className="ml-1 inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-brand-accent-text text-[13px] font-semibold transition-colors cursor-pointer"
             >
-              <span>Get Started</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              Open workspace <ArrowRight className="w-4 h-4" />
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col">
-        {/* HERO SECTION */}
-        <section className="px-6 pt-20 pb-20 md:pt-28 md:pb-28 flex flex-col items-center text-center">
-          <div className="max-w-3xl mx-auto space-y-6">
-            {/* Top Pill */}
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-card border border-brand-border text-xs font-medium text-brand-accent shadow-sm transition-colors duration-200">
-              <span className="w-2 h-2 rounded-full bg-brand-accent inline-block" />
-              <span>Virtual AI Company</span>
-            </div>
-
-            {/* Confident, High-Contrast Headline */}
-            <h1 className="text-4xl sm:text-5xl md:text-6xl font-extrabold tracking-tight text-brand-headline leading-[1.1] transition-colors duration-200">
-              Welcome to Autonoma
-            </h1>
-
-            {/* Concise Product Description */}
-            <p className="text-base sm:text-lg text-brand-body leading-relaxed max-w-2xl mx-auto transition-colors duration-200">
-              Autonoma is a virtual AI company that takes a client's project from
-              brief to delivery with AI agents handling planning, design, coding,
-              and testing, with human approval at key checkpoints.
-            </p>
-
-            {/* Action Buttons */}
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4">
-              <button
-                onClick={onStart}
-                className="w-full sm:w-auto px-6 py-3 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-brand-accent-text font-semibold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
-              >
-                <span>Get Started</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-
-              <button
-                onClick={scrollToLearnMore}
-                className="w-full sm:w-auto px-6 py-3 rounded-lg bg-brand-card hover:bg-brand-subtle text-brand-headline border border-brand-border font-medium text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
-              >
-                <span>Learn More</span>
-                <ChevronDown className="w-4 h-4 text-brand-body" />
-              </button>
-            </div>
-
-            {/* Value Highlights */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-12 text-left">
-              <div className="p-4 rounded-xl bg-brand-card border border-brand-border shadow-card transition-colors duration-200">
-                <div className="flex items-center gap-2.5 text-brand-headline font-semibold text-sm">
-                  <Cpu className="w-4 h-4 text-brand-accent" />
-                  <span>100% Local</span>
-                </div>
-                <p className="text-xs text-brand-body mt-1">
-                  Runs on your hardware via local Ollama models.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-brand-card border border-brand-border shadow-card transition-colors duration-200">
-                <div className="flex items-center gap-2.5 text-brand-headline font-semibold text-sm">
-                  <ShieldCheck className="w-4 h-4 text-brand-accent" />
-                  <span>Human Checkpoints</span>
-                </div>
-                <p className="text-xs text-brand-body mt-1">
-                  You review and approve each major stage.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-brand-card border border-brand-border shadow-card transition-colors duration-200">
-                <div className="flex items-center gap-2.5 text-brand-headline font-semibold text-sm">
-                  <Users className="w-4 h-4 text-brand-accent" />
-                  <span>Full Team Flow</span>
-                </div>
-                <p className="text-xs text-brand-body mt-1">
-                  6 coordinated roles handling end-to-end tasks.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* HOW IT WORKS SECTION */}
-        <section
-          ref={learnMoreRef}
-          id="how-it-works"
-          className="px-6 py-20 bg-brand-subtle/30 border-t border-brand-border transition-colors duration-200"
-        >
-          <div className="max-w-5xl mx-auto space-y-12">
-            {/* Section Heading */}
-            <div className="max-w-2xl">
-              <span className="text-xs font-bold uppercase tracking-wider text-brand-accent">
-                Workflow
+      <main className="flex-1">
+        {/* Hero */}
+        <section className="px-6 pt-16 pb-20 md:pt-20">
+          <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+            <div>
+              <span className="inline-flex items-center gap-2 h-7 px-3 rounded-full bg-brand-accent/10 text-brand-accent text-xs font-semibold">
+                <Sparkles className="w-3.5 h-3.5" /> Your AI software company
               </span>
-              <h2 className="text-2xl sm:text-3xl font-bold text-brand-headline mt-1 transition-colors duration-200">
-                How It Works
-              </h2>
-              <p className="text-sm text-brand-body mt-2 transition-colors duration-200">
-                A simple sequence of specialized AI roles working together to
-                deliver your project.
+              <h1 className="mt-5 text-4xl sm:text-5xl xl:text-[56px] font-extrabold tracking-tight leading-[1.05]">
+                Describe your idea.
+                <br />
+                <span className="text-brand-accent">A team of AI agents</span> builds it.
+              </h1>
+              <p className="mt-5 text-lg text-brand-body leading-relaxed max-w-xl">
+                Ten specialist agents take your project from a short brief to working, tested code: requirements, design,
+                planning, coding and QA. You approve every key decision.
               </p>
+              <div className="mt-8 flex flex-col sm:flex-row gap-3">
+                <button
+                  type="button"
+                  onClick={onStart}
+                  className="inline-flex items-center justify-center gap-2 h-12 px-6 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-brand-accent-text text-[15px] font-semibold transition-colors cursor-pointer"
+                >
+                  Start a project <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => howRef.current?.scrollIntoView({ behavior: "smooth" })}
+                  className="inline-flex items-center justify-center h-12 px-6 rounded-lg border border-brand-border bg-brand-card hover:bg-brand-subtle text-[15px] font-semibold transition-colors cursor-pointer"
+                >
+                  See how it works
+                </button>
+              </div>
+              <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-[13px] text-brand-body">
+                {["You approve each key step", "Code stays on your computer", "Every feature is tested"].map((t) => (
+                  <li key={t} className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500" /> {t}
+                  </li>
+                ))}
+              </ul>
             </div>
 
-            {/* Steps Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {pipelineSteps.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={item.role}
-                    className="p-5 rounded-xl bg-brand-card border border-brand-border shadow-card flex flex-col justify-between transition-colors duration-200"
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="w-9 h-9 rounded-lg bg-brand-subtle border border-brand-border flex items-center justify-center text-brand-accent transition-colors duration-200">
-                          <Icon className="w-4 h-4" />
-                        </div>
-                        <span className="text-xs font-mono font-bold text-brand-body">
-                          {item.step}
-                        </span>
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-brand-headline transition-colors duration-200">
-                          {item.role}
-                        </h3>
-                        <p className="text-xs text-brand-body leading-relaxed mt-1 transition-colors duration-200">
-                          {item.desc}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 pt-3 border-t border-brand-border/60 flex items-center gap-1.5 text-[11px] font-medium text-brand-body">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-brand-accent" />
-                      <span>{item.abbr} Agent Role</span>
-                    </div>
+            {/* The office at work */}
+            <div className="relative">
+              <div className="absolute -inset-6 rounded-[32px] bg-gradient-to-br from-brand-accent/10 via-brand-link/10 to-emerald-500/10 blur-2xl" aria-hidden />
+              <div className="relative rounded-2xl bg-brand-card border border-brand-border shadow-card-hover overflow-hidden">
+                <div className="h-10 px-4 flex items-center justify-between border-b border-brand-border bg-brand-surface">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-400" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
                   </div>
-                );
-              })}
-            </div>
-
-            {/* Human Gate Callout */}
-            <div className="p-6 rounded-xl bg-brand-card border border-brand-border shadow-card flex flex-col md:flex-row items-start md:items-center justify-between gap-6 transition-colors duration-200">
-              <div className="space-y-1.5 max-w-2xl">
-                <div className="flex items-center gap-2 text-brand-accent text-xs font-bold uppercase tracking-wider">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Human-in-the-Loop Checkpoints</span>
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" /> 2 agents working
+                  </span>
                 </div>
-                <h3 className="text-base font-bold text-brand-headline transition-colors duration-200">
-                  You stay in control at every key milestone
-                </h3>
-                <p className="text-xs sm:text-sm text-brand-body leading-relaxed transition-colors duration-200">
-                  Agents handle the heavy lifting, but requirements, architecture
-                  choices, and test results await your approval before code moves
-                  forward.
-                </p>
-              </div>
-
-              <button
-                onClick={onStart}
-                className="shrink-0 px-5 py-2.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-brand-accent-text font-semibold text-xs transition-all cursor-pointer flex items-center gap-2 shadow-sm"
-              >
-                <span>Launch Workspace</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* WHY USE AUTONOMA */}
-        <section className="px-6 py-20 bg-brand-bg border-t border-brand-border transition-colors duration-200">
-          <div className="max-w-5xl mx-auto space-y-10">
-            <div className="max-w-xl">
-              <span className="text-xs font-bold uppercase tracking-wider text-brand-accent">
-                Value
-              </span>
-              <h2 className="text-2xl sm:text-3xl font-bold text-brand-headline mt-1 transition-colors duration-200">
-                Why Autonoma
-              </h2>
-              <p className="text-sm text-brand-body mt-2 transition-colors duration-200">
-                Built for founders and early-stage startups without the budget or
-                time to hire a full engineering team.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div className="p-6 rounded-xl bg-brand-card border border-brand-border shadow-card space-y-2.5 transition-colors duration-200">
-                <h3 className="text-base font-bold text-brand-headline transition-colors duration-200">
-                  The Problem
-                </h3>
-                <p className="text-xs sm:text-sm text-brand-body leading-relaxed transition-colors duration-200">
-                  Building software traditionally requires hiring a business
-                  analyst, product manager, architect, engineers, and QA. Most
-                  early-stage founders can't afford to hire that team, and don't
-                  have time to recruit and manage one before validating their idea.
-                </p>
-              </div>
-
-              <div className="p-6 rounded-xl bg-brand-card border border-brand-border shadow-card space-y-2.5 transition-colors duration-200">
-                <h3 className="text-base font-bold text-brand-headline transition-colors duration-200">
-                  The Solution
-                </h3>
-                <p className="text-xs sm:text-sm text-brand-body leading-relaxed transition-colors duration-200">
-                  Autonoma replaces the cost and friction of hiring with local AI
-                  agents. You describe what you want, and the agent team handles
-                  execution while you retain oversight, giving you the capacity of a
-                  full team as a solo builder.
-                </p>
+                <div className="grid grid-cols-2">
+                  {(
+                    [
+                      ["ba", "Business Analyst", "done"],
+                      ["architect", "Solution Architect", "done"],
+                      ["engineer", "Software Engineer", "working"],
+                      ["qa", "Quality Assurance", "working"],
+                    ] as const
+                  ).map(([role, name, st], i) => {
+                    const Icon = ROLE_ICON[role];
+                    return (
+                      <div key={role} className={`${i % 2 === 0 ? "border-r" : ""} ${i < 2 ? "border-b" : ""} border-brand-border`}>
+                        <RobotWorker color={AGENT_COLOR[role]} status={st} icon={<Icon className="w-3 h-3" />} />
+                        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold truncate">{name}</span>
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                              st === "working" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
+                            {st === "working" ? "Working" : "Done"}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* TERMS OF USE & DISCLAIMER */}
-        <section className="px-6 py-16 bg-brand-subtle/30 border-t border-brand-border transition-colors duration-200">
-          <div className="max-w-5xl mx-auto space-y-6">
-            <div className="flex items-center gap-2 text-brand-accent text-xs font-bold uppercase tracking-wider">
-              <Lock className="w-4 h-4" />
-              <span>Terms of Use & Disclaimer</span>
+        {/* Numbers */}
+        <section className="px-6 py-10 border-t border-brand-border bg-brand-surface">
+          <div className="max-w-6xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-6 text-center">
+            {[
+              ["10", "specialist agents"],
+              ["6", "phases, brief to code"],
+              ["2", "approval gates for you"],
+              ["100%", "of features tested"],
+            ].map(([n, label]) => (
+              <div key={label}>
+                <p className="text-3xl font-extrabold tracking-tight">{n}</p>
+                <p className="text-sm text-brand-body mt-1">{label}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* How it works */}
+        <div ref={howRef}>
+          <Section
+            id="how"
+            eyebrow="How it works"
+            title="From a short brief to working software, in six phases"
+            lead="Each phase is done by the right specialists and produces a document you can read. Two of them wait for your approval before anything is built."
+          >
+            <ol className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {PHASES.map((p, i) => (
+                <li key={p.title} className="relative rounded-xl bg-brand-card border border-brand-border shadow-card p-6">
+                  <span className="text-[44px] leading-none font-extrabold text-brand-subtle select-none absolute top-4 right-5">{i + 1}</span>
+                  <h3 className="text-lg font-bold">{p.title}</h3>
+                  <p className="text-[13px] text-brand-muted mt-0.5">{p.who}</p>
+                  <div className="mt-5 space-y-2 text-[13px]">
+                    <p className="flex items-center gap-2 text-brand-body">
+                      <FileText className="w-4 h-4 text-brand-link shrink-0" /> {p.gives}
+                    </p>
+                    {p.you && (
+                      <p className="flex items-center gap-2 font-semibold text-brand-accent">
+                        <ShieldCheck className="w-4 h-4 shrink-0" /> You: {p.you}
+                      </p>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </Section>
+        </div>
+
+        {/* Team */}
+        <Section
+          id="team"
+          eyebrow="The team"
+          title="Ten AI agents, each with one job"
+          lead="Open any agent in your workspace to read its work and talk to it."
+          className="bg-brand-surface"
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+            {TEAM.map((t) => {
+              const Icon = ROLE_ICON[t.role];
+              return (
+                <div key={t.role} className="rounded-xl bg-brand-card border border-brand-border shadow-card overflow-hidden hover:shadow-card-hover hover:-translate-y-0.5 transition-all">
+                  <RobotWorker color={AGENT_COLOR[t.role]} status="done" icon={<Icon className="w-3 h-3" />} />
+                  <div className="p-3.5 border-t border-brand-border">
+                    <p className="text-[13px] font-bold">{t.name}</p>
+                    <p className="text-xs text-brand-body mt-1 leading-snug">{ROLE_DESC[t.role]}</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+
+        {/* Control and privacy */}
+        <Section id="control" eyebrow="Your control" title="Nothing is built until you say so">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 items-center">
+            <ul className="space-y-5">
+              {[
+                {
+                  icon: ShieldCheck,
+                  title: "You approve the key steps",
+                  text: "The build only starts after you approve the product spec (Gate 1) and the team and budget (Gate 2).",
+                },
+                {
+                  icon: MessageSquare,
+                  title: "Talk to any agent",
+                  text: "Ask questions, request changes, or send work back. Each agent explains what it did and why.",
+                },
+                {
+                  icon: HardDrive,
+                  title: "Your code stays with you",
+                  text: "Documents and code are saved on this computer. Only the agents' prompts go to the AI model you choose (Groq, or Ollama running locally).",
+                },
+              ].map(({ icon: Icon, title, text }) => (
+                <li key={title} className="flex gap-4">
+                  <span className="w-10 h-10 rounded-xl bg-brand-link/10 text-brand-link flex items-center justify-center shrink-0">
+                    <Icon className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <p className="text-base font-bold">{title}</p>
+                    <p className="text-sm text-brand-body mt-1 leading-relaxed">{text}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {/* What an approval looks like */}
+            <div className="rounded-2xl bg-brand-card border border-brand-border shadow-card-hover p-6">
+              <p className="text-xs font-semibold text-brand-link">Needs your attention <span className="ml-1 text-brand-muted font-medium">(example)</span></p>
+              <p className="mt-1 text-lg font-bold">Approve the product spec (Gate 1)</p>
+              <p className="mt-1 text-sm text-brand-body">The Product Manager finished the PRD: 12 features, 3 user types, 6-week timeline.</p>
+              <ul className="mt-4 space-y-2 text-sm">
+                {["Every requirement traced to your answers", "Feasibility checked by the Architect", "Cost estimate inside your budget"].map((t) => (
+                  <li key={t} className="flex items-center gap-2 text-brand-body">
+                    <Check className="w-4 h-4 text-emerald-500" /> {t}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-6 flex gap-2">
+                <span className="inline-flex items-center h-9 px-4 rounded-lg bg-brand-accent text-brand-accent-text text-sm font-semibold">Approve</span>
+                <span className="inline-flex items-center h-9 px-4 rounded-lg border border-brand-border text-sm font-semibold">Request changes</span>
+              </div>
             </div>
+          </div>
+        </Section>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs text-brand-body leading-relaxed">
-              <div className="p-4 rounded-xl bg-brand-card border border-brand-border shadow-card transition-colors duration-200">
-                <span className="font-bold text-brand-headline block mb-1 transition-colors duration-200">
-                  Student / Portfolio Project
-                </span>
-                <p>
-                  Autonoma is developed as an experimental student and portfolio
-                  project exploring local multi-agent software development.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-brand-card border border-brand-border shadow-card transition-colors duration-200">
-                <span className="font-bold text-brand-headline block mb-1 transition-colors duration-200">
-                  100% Local & Private
-                </span>
-                <p>
-                  Runs fully locally via Ollama. No data, project briefs, or source
-                  code ever leaves your computer.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-xl bg-brand-card border border-brand-border shadow-card transition-colors duration-200">
-                <span className="font-bold text-brand-headline block mb-1 transition-colors duration-200">
-                  Work in Progress
-                </span>
-                <p>
-                  Provided as-is with no warranty or guarantee of output quality.
-                  Always verify and test generated code before production use.
-                </p>
-              </div>
-            </div>
+        {/* Closing call to action */}
+        <section className="px-6 py-20 border-t border-brand-border bg-brand-surface">
+          <div className="max-w-3xl mx-auto text-center">
+            <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight">Ready to build something?</h2>
+            <p className="mt-3 text-base text-brand-body">Write a short brief. The Business Analyst takes it from there.</p>
+            <button
+              type="button"
+              onClick={onStart}
+              className="mt-8 inline-flex items-center gap-2 h-12 px-7 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-brand-accent-text text-[15px] font-semibold transition-colors cursor-pointer"
+            >
+              Start a project <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
         </section>
       </main>
 
-      {/* Clean Minimal Footer */}
-      <footer className="border-t border-brand-border bg-brand-bg px-6 py-6 text-xs text-brand-body transition-colors duration-200">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-brand-headline">Autonoma</span>
-            <span>•</span>
-            <span>Local AI Desktop Application</span>
-          </div>
-          <button
-            onClick={onStart}
-            className="text-brand-accent hover:underline font-semibold transition-colors cursor-pointer flex items-center gap-1"
-          >
-            <span>Get Started</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+      <footer className="border-t border-brand-border px-6 py-6 text-xs text-brand-muted">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>
+            <span className="font-semibold text-brand-headline">Autonoma</span> · a student project. Generated code comes with no warranty: review and
+            test it before production use.
+          </span>
+          <button type="button" onClick={onStart} className="font-semibold text-brand-link hover:underline cursor-pointer">
+            Open workspace
           </button>
         </div>
       </footer>

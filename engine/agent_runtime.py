@@ -190,7 +190,21 @@ def normalize_reply(obj: Optional[Dict[str, Any]], allowed_tools: List[str],
     and an approved command id used as a tool name (-> run). Every mapping is reported.
     """
     notes: List[str] = []
-    if not isinstance(obj, dict) or "final" in obj:
+    if not isinstance(obj, dict):
+        return obj, notes
+    envelope_keys = ("scores", "decision", "comments", "bugs", "tests", "unsupported_claims")
+    if "final" not in obj and "tool_calls" not in obj and not (obj.get("tool") or obj.get("name")) \
+            and any(k in obj for k in envelope_keys + ("status", "handoff_note")):
+        # A verdict, review or QA report sent without its {"final": ...} wrapper (gpt-oss does this): the Judge's
+        # whole answer was thrown away twice for it, and the story escalated.
+        obj = {"final": obj}
+        notes.append("bare final envelope wrapped into final")
+    if "final" in obj:
+        env = obj["final"]
+        if isinstance(env, dict) and env.get("status") not in ("done", "needs_input", "blocked") \
+                and any(k in env for k in envelope_keys):
+            obj = {"final": {**env, "status": "done"}}
+            notes.append("final envelope without a valid status: set to done")
         return obj, notes
     calls = obj.get("tool_calls")
     if calls is None and (obj.get("tool") or obj.get("name")):
@@ -588,6 +602,8 @@ class AgentRunner:
             if notes:
                 self.emit("protocol.normalized", data={"notes": notes})
             if problem:
+                self.emit("protocol.normalized", data={"notes": [f"rejected reply: {problem}"],
+                                                       "reply_start": text[:300]})
                 invalid_replies += 1
                 if invalid_replies >= MAX_INVALID_REPLIES:
                     result.error = f"invalid reply {invalid_replies} times in a row: {problem}"

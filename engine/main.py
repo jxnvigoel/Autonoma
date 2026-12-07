@@ -2362,10 +2362,49 @@ def resume_interrupted_stages() -> List[str]:
         return []
 
 
+def resume_interrupted_builds() -> List[str]:
+    """
+    A build that was running when the engine stopped continues when it starts again, with no window open, so a
+    build goes on in the background engine (scripts/engine-background.sh). The same server-side gates as
+    POST /build/start apply (Gate 2, readiness, allowlist, budget); a build that fails one stays paused.
+    Config: model_router.json "auto_resume": {"builds": true, "build_max_age_hours": 72}.
+    """
+    cfg = default_llm_client.router.get("auto_resume") or {}
+    if not cfg.get("enabled", True) or not cfg.get("builds", True):
+        return []
+    max_age = float(cfg.get("build_max_age_hours", 72))
+    resumed = []
+    try:
+        names = sorted(os.listdir(DATA_PROJECTS_DIR))
+    except OSError:
+        return []
+    for sid in names:
+        path = os.path.join(DATA_PROJECTS_DIR, sid, "build_state.json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            if state.get("status") != "running":
+                continue
+            updated = datetime.fromisoformat(str(state.get("updated_at")).replace("Z", "+00:00"))
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=timezone.utc)
+            age_h = (datetime.now(timezone.utc) - updated).total_seconds() / 3600
+            if age_h > max_age:
+                logger.info(f"Not resuming the build of {sid}: last step {age_h:.0f} h ago; use Resume build")
+                continue
+            start_build_stage_endpoint(sid)
+            resumed.append(f"{sid}:build")
+        except FileNotFoundError:
+            continue
+        except Exception as e:  # a build that cannot resume stays paused; the engine still starts
+            logger.warning(f"Could not resume the build of {sid}: {getattr(e, 'detail', e)}")
+    return resumed
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("ENGINE_PORT", 8765))
     logger.info(f"Starting Autonoma Python Engine on http://127.0.0.1:{port}")
-    resumed = resume_interrupted_stages()
+    resumed = resume_interrupted_stages() + resume_interrupted_builds()
     if resumed:
         logger.info(f"Resumed after restart: {resumed}")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")

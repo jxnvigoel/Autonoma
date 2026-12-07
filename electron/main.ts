@@ -81,6 +81,15 @@ function getPythonExecutable(): string {
 // to bind and the app silently talks to the stale one. Such an orphan (its parent is gone) is stopped.
 // An engine whose parent is still alive belongs to someone (`npm run engine` in a terminal, or another
 // open Autonoma window): that one is used as it is, never fought over. Returns true in that case.
+function backgroundEnginePid(): string {
+  const root = app.isPackaged ? process.resourcesPath : app.getAppPath();
+  try {
+    return fs.readFileSync(path.join(root, "data", "engine-background.pid"), "utf-8").trim();
+  } catch {
+    return "";
+  }
+}
+
 function freeEnginePort(): boolean {
   if (process.platform === "win32") return false;
   let pids: string[] = [];
@@ -104,6 +113,10 @@ function freeEnginePort(): boolean {
       const command = match ? match[2] : info;
       if (!/engine[\\/]main\.py/.test(command)) {
         console.error(`[Electron] Port ${ENGINE_PORT} is in use by another program: ${command}`);
+      } else if (pid === backgroundEnginePid()) {
+        // Started by scripts/engine-background.sh so builds go on while the app is closed: use it, never stop it.
+        console.log(`[Electron] Using the background engine (pid ${pid})`);
+        adopted = true;
       } else if (parentPid === 1) {
         console.log(`[Electron] Stopping a leftover engine from an earlier run (pid ${pid})`);
         process.kill(Number(pid), "SIGKILL");

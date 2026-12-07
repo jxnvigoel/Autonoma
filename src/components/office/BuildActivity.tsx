@@ -4,6 +4,8 @@ import { BuildState, OfficeEvent, apiGetBuildStatus, apiGetLatestEvents } from "
 
 interface BuildActivityProps {
   sessionId: string | null;
+  /** Inside a card that already shows the build's progress: no outer box and no summary line. */
+  embedded?: boolean;
 }
 
 const BUILD_TYPES = new Set([
@@ -153,7 +155,7 @@ function toLines(events: OfficeEvent[]): Line[] {
  * What the build team is doing right now, read live from the engine's event log and build state: the story in
  * progress, each file read or written, each test run, CI, review, QA and Judge result, and escalations.
  */
-export const BuildActivity: React.FC<BuildActivityProps> = ({ sessionId }) => {
+export const BuildActivity: React.FC<BuildActivityProps> = ({ sessionId, embedded = false }) => {
   const [events, setEvents] = useState<OfficeEvent[]>([]);
   const [build, setBuild] = useState<BuildState | null>(null);
   const [, tick] = useState(0);
@@ -192,11 +194,14 @@ export const BuildActivity: React.FC<BuildActivityProps> = ({ sessionId }) => {
   if (!build && lines.length === 0) return null;
 
   return (
-    <div className="m-4 rounded-xl border border-brand-accent/30 bg-brand-accent/5 p-3 text-xs space-y-2" aria-live="polite">
-      <div className="flex items-center justify-between gap-2">
+    <div
+      className={embedded ? "px-5 pb-5 pt-1 text-xs space-y-3" : "m-4 rounded-xl border border-brand-link/30 bg-brand-link/5 p-3 text-xs space-y-2"}
+      aria-live="polite"
+    >
+      {!embedded && <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2 font-bold text-brand-headline">
           {running ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-accent" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-link" />
           ) : (
             <PauseCircle className="w-3.5 h-3.5 text-brand-body" />
           )}
@@ -205,7 +210,7 @@ export const BuildActivity: React.FC<BuildActivityProps> = ({ sessionId }) => {
         <span className="text-[10px] font-mono text-brand-body">
           {stories.length > 0 && `${done}/${stories.length} done${escalated ? `, ${escalated} escalated` : ""}`}
         </span>
-      </div>
+      </div>}
 
       {current && (
         <div className="rounded-lg bg-brand-card border border-brand-border px-2.5 py-2 flex items-start gap-2">
@@ -230,6 +235,7 @@ export const BuildActivity: React.FC<BuildActivityProps> = ({ sessionId }) => {
         </div>
       )}
 
+      {embedded && lines.length > 0 && <p className="text-[11px] font-semibold text-brand-muted">Latest steps</p>}
       <ul className="space-y-1 max-h-72 overflow-y-auto pr-1">
         {lines.map((l) => (
           <li key={l.key} className="flex items-start gap-2">

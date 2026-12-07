@@ -227,3 +227,55 @@ class RequestSizeTest(unittest.TestCase):
         self.assertNotIn("CREATE TABLE", out)
         self.assertIn("src/server.py", out)
         self.assertIn("not shown: src/schema.sql", out)
+
+
+class QaRoundTest(unittest.TestCase):
+    def test_tests_that_cannot_reach_the_app_are_qas_mistake(self):
+        import build_loop
+        log = tempfile.NamedTemporaryFile("w", suffix=".log", delete=False)
+        log.write("ERROR: test_health (tests.test_qa_st001.TestApp)\nConnectionRefusedError: [Errno 61] Connection refused\n")
+        log.close()
+        self.addCleanup(os.remove, log.name)
+        check = build_loop.BuildLoop._qa_tests_could_not_reach_app
+        reg = {"ok": False, "log_path": log.name}
+        self.assertIn("ConnectionRefusedError", check(reg, ["test_health (tests.test_qa_st001.TestApp)"]))
+        # A developer's test failing is a real failure, whatever the log says.
+        self.assertEqual(check(reg, ["test_health (tests.test_skeleton.WalkingSkeletonTest)"]), "")
+        self.assertEqual(check({"ok": True, "log_path": log.name}, []), "")
+
+    def test_a_new_round_does_not_inherit_a_failed_rounds_branch(self):
+        loop, repo = EnsureScaffoldTest._project(self)
+        wt = workspace.create_worktree(repo, "qa/ST-001-r1")
+        with open(os.path.join(wt, "broken_test.py"), "w") as f:
+            f.write("x\n")
+        workspace.commit_all(wt, "test(ST-001): QA round 1", expected_branch="qa/ST-001-r1")
+        loop._set_aside_branch("qa/ST-001-r1")
+        fresh = workspace.create_worktree(repo, "qa/ST-001-r1")
+        self.assertFalse(os.path.exists(os.path.join(fresh, "broken_test.py")))
+        _, heads = workspace.git(["branch", "--format=%(refname:short)"], repo)
+        self.assertTrue(any(h.startswith("archive/qa/ST-001-r1-") for h in heads.split()))
+
+
+class JudgeRubricTest(unittest.TestCase):
+    def test_devops_stories_that_change_app_code_are_judged_as_app_code(self):
+        from build_loop import rubric_role
+        app = "diff --git a/src/server.py b/src/server.py\n+x\n"
+        deploy = "diff --git a/Dockerfile b/Dockerfile\n+FROM python:3.12-slim\n"
+        self.assertEqual(rubric_role({"role": "devops"}, app), "fullstack")
+        self.assertEqual(rubric_role({"role": "devops"}, app + deploy), "devops")
+        self.assertEqual(rubric_role({"role": "backend"}, app), "backend")
+
+
+class ReplyFormTest(unittest.TestCase):
+    def test_a_bare_verdict_is_taken_as_the_final_answer(self):
+        from agent_runtime import normalize_reply, validate_reply
+        tools = ["read_file", "list_files"]
+        for reply in ({"scores": [{"criterion": "x", "score": 3}], "unsupported_claims": []},
+                      {"final": {"scores": [], "handoff_note": "ok"}},
+                      {"decision": "approve", "comments": []}):
+            obj, notes = normalize_reply(reply, tools, [])
+            self.assertIsNone(validate_reply(obj, tools), reply)
+            self.assertEqual(obj["final"]["status"], "done")
+            self.assertTrue(notes)
+        obj, _ = normalize_reply({"name": "read_file", "input": {"path": "a"}}, tools, [])
+        self.assertEqual(obj["tool_calls"][0]["name"], "read_file")  # a tool call is still a tool call

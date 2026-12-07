@@ -31,7 +31,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
       <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         {/* Roster Title */}
         <div className="flex items-center gap-2 text-xs font-bold text-brand-headline shrink-0">
-          <div className="w-6 h-6 rounded-md bg-brand-subtle flex items-center justify-center text-brand-accent">
+          <div className="w-6 h-6 rounded-md bg-brand-subtle flex items-center justify-center text-brand-link">
             <Users className="w-3.5 h-3.5" />
           </div>
           <span>Project Roster</span>
@@ -53,9 +53,9 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
                 disabled={!agent.isUnlocked}
                 className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-left transition-all duration-150 shrink-0 ${
                   isSelected
-                    ? "bg-brand-accent text-brand-accent-text border-brand-accent shadow-xs scale-102"
+                    ? "bg-brand-link-solid text-brand-accent-text border-brand-link shadow-xs scale-102"
                     : agent.isUnlocked
-                    ? "bg-brand-card hover:bg-brand-subtle border-brand-border text-brand-headline cursor-pointer hover:border-brand-accent/40"
+                    ? "bg-brand-card hover:bg-brand-subtle border-brand-border text-brand-headline cursor-pointer hover:border-brand-link/40"
                     : "bg-brand-subtle/30 border-brand-border/50 text-brand-body/60 opacity-60 cursor-not-allowed"
                 }`}
               >
@@ -64,10 +64,10 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
                 <div className="flex flex-col min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className={`text-[9px] font-mono font-bold px-1 rounded uppercase ${
+                      className={`text-[9px] font-bold px-1 rounded uppercase ${
                         isSelected
                           ? "bg-white/20 text-white"
-                          : "bg-brand-subtle text-brand-accent"
+                          : "bg-brand-subtle text-brand-link"
                       }`}
                     >
                       {agent.abbr}
@@ -100,7 +100,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({
                           className={`text-[8px] font-mono px-1 py-0.2 rounded font-semibold ${
                             isSelected
                               ? "bg-white/30 text-white"
-                              : "bg-brand-accent/10 text-brand-accent border border-brand-accent/20"
+                              : "bg-brand-link/10 text-brand-link border border-brand-link/20"
                           }`}
                           title={`Attached Specialist: ${skill}`}
                         >

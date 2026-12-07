@@ -125,7 +125,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
           {/* Header */}
           <div className="px-4 py-3 border-b border-brand-border bg-brand-card flex items-center justify-between transition-colors duration-200 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-brand-accent/10 border border-brand-accent/30 text-brand-accent flex items-center justify-center shrink-0">
+              <div className="w-7 h-7 rounded-lg bg-brand-link/10 border border-brand-link/30 text-brand-link flex items-center justify-center shrink-0">
                 <Bot className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -133,7 +133,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
                   <span className="text-xs font-bold text-brand-headline truncate">
                     AI Agent
                   </span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-brand-subtle text-brand-accent font-semibold border border-brand-border">
+                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-brand-subtle text-brand-link font-semibold border border-brand-border">
                     {modelLabel}
                   </span>
                 </div>
@@ -166,7 +166,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
           {/* Active File Context Notification Banner */}
           <div className="px-3.5 py-2 bg-brand-subtle/50 border-b border-brand-border flex items-center justify-between text-[11px] text-brand-body transition-colors duration-200 shrink-0">
             <div className="flex items-center gap-1.5 truncate">
-              <FileCode className="w-3.5 h-3.5 text-brand-accent shrink-0" />
+              <FileCode className="w-3.5 h-3.5 text-brand-link shrink-0" />
               <span className="font-mono text-brand-headline truncate font-medium">
                 {activeFile.name}
               </span>
@@ -183,7 +183,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
               className={cn(
                 "text-[10px] px-2 py-0.5 rounded-full border transition-colors flex items-center gap-1 cursor-pointer shrink-0 font-medium",
                 includeFileContext
-                  ? "bg-brand-accent/10 border-brand-accent/30 text-brand-accent"
+                  ? "bg-brand-link/10 border-brand-link/30 text-brand-link"
                   : "bg-brand-card border-brand-border text-brand-body"
               )}
               title="Toggle injecting current file context into prompt"
@@ -205,7 +205,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
           <div className="flex-1 overflow-y-auto p-4 space-y-3.5 select-text">
             {messages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-4 space-y-3 my-auto">
-                <div className="w-10 h-10 rounded-xl bg-brand-card border border-brand-border shadow-card flex items-center justify-center text-brand-accent">
+                <div className="w-10 h-10 rounded-xl bg-brand-card border border-brand-border shadow-card flex items-center justify-center text-brand-link">
                   <Sparkles className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
@@ -245,7 +245,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
                     className="flex items-start"
                   >
                     <div className="rounded-2xl rounded-tl-sm bg-brand-card border border-brand-border px-3.5 py-2.5 shadow-card text-xs text-brand-headline flex items-center gap-2">
-                      <span className="font-semibold text-brand-accent">
+                      <span className="font-semibold text-brand-link">
                         {modelLabel}
                       </span>
                       <span>Analyzing code</span>
@@ -270,14 +270,14 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
           <div className="p-3 border-t border-brand-border bg-brand-card shrink-0 transition-colors duration-200">
             {attachFile && (
               <div className="mb-2 flex items-center gap-1.5 text-[10px] text-brand-body px-1">
-                <Code2 className="w-3 h-3 text-brand-accent" />
+                <Code2 className="w-3 h-3 text-brand-link" />
                 <span className="truncate">
                   Context attached: <strong className="font-mono text-brand-headline">{activeFile.path}</strong>
                 </span>
               </div>
             )}
 
-            <div className="relative rounded-xl border border-brand-border bg-brand-bg focus-within:border-brand-accent transition-colors shadow-inner flex flex-col">
+            <div className="relative rounded-xl border border-brand-border bg-brand-bg focus-within:border-brand-link transition-colors shadow-inner flex flex-col">
               <textarea
                 ref={textareaRef}
                 value={inputPrompt}

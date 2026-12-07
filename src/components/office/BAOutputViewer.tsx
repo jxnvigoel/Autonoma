@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Markdown } from "../ui/Markdown";
 import {
   FileCheck,
   MessageSquare,
@@ -6,7 +7,6 @@ import {
   Check,
   ArrowRight,
   Sparkles,
-  Layers,
   Loader2,
 } from "lucide-react";
 import { QALogEntry } from "../../context/ConversationContext";
@@ -82,7 +82,7 @@ export const BAOutputViewer: React.FC<BAOutputViewerProps> = ({
               type="button"
               onClick={onSendToPM}
               disabled={isSendingToPM}
-              className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+              className="px-3 py-1.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:opacity-50"
               title="Hand off requirements to Product Manager"
             >
               {isSendingToPM ? (
@@ -127,31 +127,7 @@ export const BAOutputViewer: React.FC<BAOutputViewerProps> = ({
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3">
         {activeTab === "requirements" ? (
           requirementsContent ? (
-            <div className="space-y-3">
-              {requirementsContent.split("\n\n").map((chunk, idx) => {
-                if (chunk.startsWith("# ")) {
-                  return (
-                    <div
-                      key={idx}
-                      className="pb-2 border-b border-brand-border/60 pt-2"
-                    >
-                      <h2 className="text-base sm:text-lg font-bold text-brand-headline flex items-center gap-2">
-                        <Layers className="w-4 h-4 text-blue-500" />
-                        <span>{chunk.replace("# ", "")}</span>
-                      </h2>
-                    </div>
-                  );
-                }
-                return (
-                  <div
-                    key={idx}
-                    className="text-xs text-brand-body whitespace-pre-wrap leading-relaxed font-sans"
-                  >
-                    {chunk}
-                  </div>
-                );
-              })}
-            </div>
+            <Markdown source={requirementsContent} />
           ) : (
             <div className="py-12 flex flex-col items-center justify-center text-center">
               <FileCheck className="w-8 h-8 text-brand-body/30 mb-2" />
@@ -198,7 +174,7 @@ export const BAOutputViewer: React.FC<BAOutputViewerProps> = ({
                   </div>
 
                   <div className="text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-500/10 p-2.5 rounded-lg border border-emerald-500/20 leading-relaxed">
-                    <span className="text-[10px] uppercase font-bold tracking-wider text-emerald-600 dark:text-emerald-400 block mb-0.5 font-mono">
+                    <span className="text-[10px] uppercase font-bold tracking-wider text-emerald-600 dark:text-emerald-400 block mb-0.5">
                       Client Response:
                     </span>
                     {item.answer}

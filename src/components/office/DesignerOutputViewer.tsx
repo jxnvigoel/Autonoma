@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Markdown } from "../ui/Markdown";
 import {
   Palette,
   CheckCircle2,
@@ -74,7 +75,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
             type="button"
             onClick={onGenerate}
             disabled={isGenerating}
-            className="mt-5 px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs transition-all shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="mt-5 px-5 py-2.5 rounded-xl bg-brand-accent hover:bg-brand-accent-hover text-white font-semibold text-xs transition-all shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {isGenerating ? (
               <>
@@ -122,7 +123,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
               <span className="text-xs font-bold text-brand-headline tracking-tight">
                 UI/UX Design Specification
               </span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full font-mono font-medium bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20">
+              <span className="text-[10px] px-2 py-0.5 rounded-full font-mono font-medium bg-purple-500/10 text-brand-link border border-purple-500/20">
                 Stage 3 (App Flow & Design Brief)
               </span>
             </div>
@@ -131,7 +132,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
                 Project: <span className="font-medium text-brand-headline">{projectName}</span>
               </p>
               {providerStamp && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] bg-purple-500/10 border border-purple-500/20 text-purple-700 dark:text-purple-300 shadow-2xs">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] bg-purple-500/10 border border-purple-500/20 text-brand-link shadow-2xs">
                   <Cpu className="w-2.5 h-2.5" />
                   <span>Provider: <strong>{providerStamp.provider}</strong> ({providerStamp.model})</span>
                 </span>
@@ -241,7 +242,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
               </span>
               <div className="flex items-center gap-2">
                 {providerStamp && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] bg-purple-500/10 border border-purple-500/20 text-purple-700 dark:text-purple-300">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] bg-purple-500/10 border border-purple-500/20 text-brand-link">
                     <Cpu className="w-2.5 h-2.5" />
                     <span>Provider: <strong>{providerStamp.provider}</strong> ({providerStamp.model})</span>
                   </span>
@@ -251,9 +252,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
                 </span>
               </div>
             </div>
-            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-brand-body select-text">
-              {appFlowContent}
-            </pre>
+            <Markdown source={appFlowContent || ""} className="max-w-none" />
           </div>
         )}
 
@@ -265,7 +264,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
               </span>
               <div className="flex items-center gap-2">
                 {providerStamp && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] bg-purple-500/10 border border-purple-500/20 text-purple-700 dark:text-purple-300">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] bg-purple-500/10 border border-purple-500/20 text-brand-link">
                     <Cpu className="w-2.5 h-2.5" />
                     <span>Provider: <strong>{providerStamp.provider}</strong> ({providerStamp.model})</span>
                   </span>
@@ -275,9 +274,7 @@ export const DesignerOutputViewer: React.FC<DesignerOutputViewerProps> = ({
                 </span>
               </div>
             </div>
-            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-brand-body select-text">
-              {designBriefContent}
-            </pre>
+            <Markdown source={designBriefContent || ""} className="max-w-none" />
           </div>
         )}
 

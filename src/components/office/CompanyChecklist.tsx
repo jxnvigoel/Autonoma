@@ -44,7 +44,7 @@ export function useChecklist(sessionId: string | null, enabled = true) {
 
 const Owner: React.FC<{ name?: string | null; role?: string | null; id?: string | null }> = ({ name, role, id }) =>
   name || id ? (
-    <span className="px-1.5 py-0.5 rounded bg-brand-accent/10 text-brand-accent text-[10px] font-medium shrink-0" title={id || ""}>
+    <span className="px-1.5 py-0.5 rounded bg-brand-link/10 text-brand-link text-[10px] font-medium shrink-0" title={id || ""}>
       {name || id}{role ? ` · ${role}` : ""}
     </span>
   ) : null;
@@ -100,7 +100,7 @@ export const ChecklistBody: React.FC<{ sessionId: string | null; initialTab?: Ta
         {tabs.map((t) => (
           <button key={t.key} type="button" onClick={() => setTab(t.key)}
             className={cn("px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer",
-              tab === t.key ? "bg-brand-accent text-brand-accent-text border-brand-accent" : "bg-brand-card text-brand-body border-brand-border hover:text-brand-headline")}>
+              tab === t.key ? "bg-brand-link-solid text-brand-accent-text border-brand-link" : "bg-brand-card text-brand-body border-brand-border hover:text-brand-headline")}>
             {t.label} <span className="opacity-70">{t.count}</span>
           </button>
         ))}
@@ -133,7 +133,7 @@ export const ChecklistBody: React.FC<{ sessionId: string | null; initialTab?: Ta
             <div key={f.id} className="rounded-xl border border-brand-border bg-brand-card p-2.5 space-y-1.5">
               <div className="flex items-center gap-2 text-xs flex-wrap">
                 {ICON[f.status]}
-                <span className="font-mono font-bold text-brand-accent">{f.id}</span>
+                <span className="font-mono font-bold text-brand-link">{f.id}</span>
                 <span className="font-semibold text-brand-headline">{f.name}</span>
                 {f.priority && <span className="text-[10px] text-brand-body">{f.priority}</span>}
                 <span className="ml-auto flex flex-wrap gap-1">
@@ -168,7 +168,7 @@ export const ChecklistBody: React.FC<{ sessionId: string | null; initialTab?: Ta
                   {f.acceptance_tests.map((a) => (
                     <li key={a.id} className="flex items-start gap-2 rounded-lg border border-brand-border bg-brand-card px-2.5 py-1.5 text-[11px]">
                       {ICON[a.status]}
-                      <span className="font-mono text-brand-accent shrink-0">{a.id}</span>
+                      <span className="font-mono text-brand-link shrink-0">{a.id}</span>
                       <span className="text-brand-body">{a.text}</span>
                       <span className="ml-auto text-[10px] text-brand-body shrink-0">{a.detail}</span>
                     </li>
@@ -198,7 +198,7 @@ export const ChecklistBody: React.FC<{ sessionId: string | null; initialTab?: Ta
                     {ICON[s.status === "done" || s.status === "done_perf_not_run" ? "done"
                       : ["building", "fixing", "qa", "merged"].includes(s.status) ? "in_progress"
                       : ["escalated", "blocked"].includes(s.status) ? "needs_attention" : "todo"]}
-                    <span className="font-mono text-brand-accent">{s.id}</span>
+                    <span className="font-mono text-brand-link">{s.id}</span>
                     <span className="text-brand-body truncate">{s.title}</span>
                     <span className="ml-auto font-mono text-[10px] text-brand-body shrink-0">{s.features.join(" ")}</span>
                   </li>

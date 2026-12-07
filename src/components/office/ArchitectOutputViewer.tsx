@@ -1,6 +1,7 @@
 import { ArchitectureVisuals } from "./ArchitectureVisuals";
 import { ChecklistBody } from "./CompanyChecklist";
 import React, { useState } from "react";
+import { Markdown } from "../ui/Markdown";
 import {
   Layers,
   FileCode,
@@ -286,9 +287,7 @@ export const ArchitectOutputViewer: React.FC<ArchitectOutputViewerProps> = ({
         {activeTab === "checklist" && <ChecklistBody sessionId={sessionId} initialTab="features" />}
         {activeTab === "trd" && (
           <div className="space-y-4 text-xs leading-relaxed text-brand-body">
-            <pre className="font-mono text-xs whitespace-pre-wrap text-brand-headline bg-brand-bg/60 p-4 rounded-xl border border-brand-border select-text">
-              {architectureContent}
-            </pre>
+            <Markdown source={architectureContent || ""} className="max-w-none" />
           </div>
         )}
 

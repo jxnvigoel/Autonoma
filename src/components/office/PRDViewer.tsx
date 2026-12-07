@@ -97,7 +97,7 @@ export const PRDViewer: React.FC<PRDViewerProps> = ({
       if (line.startsWith("# ")) {
         elements.push(
           <div key={`h1-${i}`} className="pb-3 mb-4 border-b border-brand-border">
-            <span className="text-[10px] font-mono font-semibold tracking-wider text-purple-600 dark:text-purple-400 uppercase">
+            <span className="text-[10px] font-semibold tracking-wider text-purple-600 dark:text-purple-400 uppercase">
               Product Requirement Document • Appendix A.2
             </span>
             <h1 className="text-xl sm:text-2xl font-black text-brand-headline tracking-tight mt-0.5">
@@ -327,7 +327,7 @@ export const PRDViewer: React.FC<PRDViewerProps> = ({
             <Calculator className="w-4 h-4 text-purple-500" />
             <span>Estimation formula</span>
           </div>
-          <code className="block p-2 rounded-lg bg-brand-card text-[11px] font-mono text-brand-accent border border-brand-border/60">
+          <code className="block p-2 rounded-lg bg-brand-card text-[11px] font-mono text-brand-link border border-brand-border/60">
             {estimateData.formula}
           </code>
           <div className="flex items-start gap-1.5 text-[11px] text-brand-body pt-1">
@@ -379,10 +379,10 @@ export const PRDViewer: React.FC<PRDViewerProps> = ({
                 ))}
                 {/* Rework Buffer Row */}
                 <tr className="bg-purple-500/5 font-medium">
-                  <td className="px-3 py-2.5 text-purple-700 dark:text-purple-300" colSpan={3}>
+                  <td className="px-3 py-2.5 text-brand-link" colSpan={3}>
                     +20% Rework Buffer
                   </td>
-                  <td className="px-3 py-2.5 font-mono font-bold text-purple-700 dark:text-purple-300">
+                  <td className="px-3 py-2.5 font-mono font-bold text-brand-link">
                     +{estimateData.rework_buffer_tokens.toLocaleString()}
                   </td>
                   <td className="px-3 py-2.5 text-[10px] text-purple-600 dark:text-purple-400">
@@ -394,7 +394,7 @@ export const PRDViewer: React.FC<PRDViewerProps> = ({
                   <td className="px-3 py-2.5" colSpan={3}>
                     TOTAL ESTIMATED TOKENS
                   </td>
-                  <td className="px-3 py-2.5 font-mono text-sm text-brand-accent">
+                  <td className="px-3 py-2.5 font-mono text-sm text-brand-link">
                     {estimateData.total_estimated_tokens.toLocaleString()}
                   </td>
                   <td className="px-3 py-2.5 text-[11px] text-emerald-600 dark:text-emerald-400">
@@ -444,7 +444,7 @@ export const PRDViewer: React.FC<PRDViewerProps> = ({
                 Grounded in BA discovery • {projectName}
               </span>
               {providerStamp && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-mono text-[9px] bg-purple-500/10 border border-purple-500/20 text-purple-700 dark:text-purple-300 shadow-2xs">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-mono text-[9px] bg-purple-500/10 border border-purple-500/20 text-brand-link shadow-2xs">
                   <Cpu className="w-2.5 h-2.5" />
                   <span>Provider: <strong>{providerStamp.provider}</strong> ({providerStamp.model})</span>
                 </span>

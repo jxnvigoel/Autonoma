@@ -426,7 +426,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-sm sm:text-base font-bold text-brand-headline tracking-tight truncate">
-                {agentMeta.role} Command Center
+                {agentMeta.role}
               </h2>
               <AgentStatusBadge status={agentMeta.status} size="sm" />
               {officeStatus?.agents?.[activeAgent]?.attached_skills && officeStatus.agents[activeAgent].attached_skills.length > 0 && (
@@ -434,7 +434,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   {officeStatus.agents[activeAgent].attached_skills.map((skill) => (
                     <span
                       key={skill}
-                      className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-brand-accent/15 text-brand-accent border border-brand-accent/30 flex items-center gap-1 shadow-2xs"
+                      className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-brand-link/15 text-brand-link border border-brand-link/30 flex items-center gap-1 shadow-2xs"
                       title={`Attached Specialist: ${skill}`}
                     >
                       <span>{skill === "payments" ? "💳" : skill === "auth" ? "🛡️" : skill === "notifications" ? "🔔" : skill === "file-storage" ? "📁" : "⚡"}</span>
@@ -451,7 +451,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
         </div>
 
         {/* Center: Agent Quick Switcher Tabs */}
-        <div className="hidden md:flex items-center p-1 rounded-xl bg-brand-subtle/80 border border-brand-border text-xs">
+        <div className="hidden items-center p-1 rounded-xl bg-brand-subtle/80 border border-brand-border text-xs">
           <button
             type="button"
             onClick={() => onSwitchAgent("ba")}
@@ -560,29 +560,6 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
 
         {/* Right: Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Send to PM button if in BA mode and requirements are ready */}
-          {isBA && readyForRequirements && (
-            <button
-              type="button"
-              onClick={handleSendToPM}
-              disabled={isHandoffRunning}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold shadow-xs active:scale-95 transition-all cursor-pointer disabled:opacity-50"
-              title="Hand off requirements to Product Manager"
-            >
-              {isHandoffRunning ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Starting PM...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Send to PM</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
-          )}
 
           <button
             type="button"
@@ -601,7 +578,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
             type="button"
             onClick={onClose}
             className="p-2 text-brand-body hover:text-brand-headline hover:bg-brand-subtle rounded-lg transition-colors cursor-pointer"
-            title="Close Command Center (Back to Floor)"
+            title="Close (back to the overview)"
           >
             <X className="w-5 h-5" />
           </button>
@@ -609,13 +586,13 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
       </header>
 
       {/* Main Split Command Area: Left Chat Thread, Right Work Output */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-brand-border">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-[minmax(340px,2fr)_3fr] gap-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-brand-border">
         {/* LEFT COLUMN: Agent Conversation Thread */}
         <section className="flex flex-col h-full overflow-hidden bg-brand-bg/50">
           {/* Thread Header */}
           <div className="px-4 py-2 border-b border-brand-border/60 bg-brand-card/40 flex items-center justify-between text-xs text-brand-body shrink-0">
             <span className="font-semibold text-brand-headline flex items-center gap-1.5">
-              <span>Conversation Thread</span>
+              <span>Actions &amp; chat</span>
               <span className="text-[10px] font-mono bg-brand-subtle px-1.5 rounded border border-brand-border">
                 {currentMessages.length} msgs
               </span>
@@ -685,8 +662,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
 
           {/* PM Not Started Banner in PM view */}
           {isPM && !pmStarted && (
-            <div className="p-4 m-4 rounded-xl border border-purple-500/30 bg-purple-500/10 text-xs space-y-2">
-              <div className="flex items-center gap-2 font-bold text-purple-700 dark:text-purple-300">
+            <div className="p-4 m-4 rounded-xl border border-brand-link/30 bg-brand-link/5 text-xs space-y-2">
+              <div className="flex items-center gap-2 font-bold text-brand-link">
                 <Sparkles className="w-4 h-4" />
                 <span>Ready to start Product Manager</span>
               </div>
@@ -697,7 +674,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                 type="button"
                 onClick={handleSendToPM}
                 disabled={isHandoffRunning || !readyForRequirements}
-                className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold flex items-center gap-2 shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white font-semibold flex items-center gap-2 shadow-xs transition-all cursor-pointer disabled:opacity-50"
               >
                 {isHandoffRunning ? (
                   <>
@@ -719,13 +696,13 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
             <div className={`mx-4 mt-3 p-3.5 rounded-xl border text-xs space-y-2 ${
               gate1Approved
                 ? "border-emerald-500/30 bg-emerald-500/10"
-                : "border-purple-500/30 bg-purple-500/10"
+                : "border-brand-link/30 bg-brand-link/5"
             }`}>
               <div className="flex items-center justify-between">
                 <span className={`font-bold flex items-center gap-1.5 ${
                   gate1Approved
                     ? "text-emerald-700 dark:text-emerald-300"
-                    : "text-purple-700 dark:text-purple-300"
+                    : "text-brand-link"
                 }`}>
                   {gate1Approved ? <CheckCircle2 className="w-4 h-4 text-emerald-500" /> : <Sparkles className="w-4 h-4" />}
                   <span>{gate1Approved ? "Gate 1 Approved: Client PRD Sign-off Complete" : "Gate 1: Client PRD Sign-off"}</span>
@@ -733,7 +710,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                 <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
                   gate1Approved
                     ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-                    : "bg-purple-500/20 text-purple-700 dark:text-purple-300"
+                    : "bg-brand-link/10 text-brand-link"
                 }`}>
                   {gate1Approved ? "UNLOCKED" : "ACTION REQUIRED"}
                 </span>
@@ -975,8 +952,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           )}
 
           {isHR && architectureContent && !teamPlanData && (
-            <div className="m-4 p-4 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-xs space-y-2">
-              <div className="flex items-center gap-2 font-bold text-indigo-700 dark:text-indigo-300">
+            <div className="m-4 p-4 rounded-xl border border-brand-link/30 bg-brand-link/5 text-xs space-y-2">
+              <div className="flex items-center gap-2 font-bold text-brand-link">
                 <Sparkles className="w-4 h-4" />
                 <span>Ready for Staffing & Sizing Analysis</span>
               </div>
@@ -987,7 +964,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                 type="button"
                 onClick={() => generateHrPlan()}
                 disabled={isHrGenerating}
-                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white font-semibold text-xs shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {isHrGenerating ? (
                   <>
@@ -1070,13 +1047,13 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                 <Briefcase className="w-8 h-8 opacity-30 mb-2" />
                 <p className="text-xs font-semibold text-brand-headline">
                   {isArchitect
-                    ? "Solution Architecture Command Center"
+                    ? "Solution Architecture"
                     : isDesigner
-                    ? "UI/UX Design Studio Command Center"
+                    ? "UI/UX Design Studio"
                     : isHR
-                    ? "HR Staffing Planner Command Center"
+                    ? "HR Staffing Planner"
                     : isRecruiter
-                    ? "Technical Recruiter Command Center"
+                    ? "Technical Recruiter"
                     : `No messages yet with ${agentMeta.role}`}
                 </p>
                 <p className="text-[11px] mt-1 max-w-xs">
@@ -1114,7 +1091,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               <div className="flex items-start">
                 <div className="rounded-2xl rounded-tl-sm bg-brand-card border border-brand-border px-4 py-3 shadow-card">
                   <div className="flex items-center gap-2 text-xs text-brand-headline font-medium">
-                    <span className="font-bold text-brand-accent flex items-center gap-1">
+                    <span className="font-bold text-brand-link flex items-center gap-1">
                       {agentMeta.role}
                     </span>
                     <span className="text-brand-body text-[11px]">• Generating response</span>
@@ -1132,7 +1109,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
             onSubmit={handleSendMessage}
             className="p-3 border-t border-brand-border bg-brand-card shrink-0"
           >
-            <div className="relative flex items-center rounded-xl bg-brand-bg border border-brand-border focus-within:border-brand-accent transition-colors shadow-inner px-3 py-2">
+            <div className="relative flex items-center rounded-xl bg-brand-bg border border-brand-border focus-within:border-brand-link transition-colors shadow-inner px-3 py-2">
               <textarea
                 value={inputMessage}
                 onChange={(e) => setInputMessage(e.target.value)}
@@ -1272,7 +1249,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   onClick={() => setScrumViewTab("plan")}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     scrumViewTab === "plan"
-                      ? "bg-indigo-600 text-white shadow-xs"
+                      ? "bg-brand-link-solid text-white shadow-xs"
                       : "bg-brand-surface text-brand-muted hover:text-brand-headline border border-brand-border"
                   }`}
                 >
@@ -1283,7 +1260,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   onClick={() => setScrumViewTab("readiness")}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     scrumViewTab === "readiness"
-                      ? "bg-purple-600 text-white shadow-xs"
+                      ? "bg-brand-link-solid text-white shadow-xs"
                       : "bg-brand-surface text-brand-muted hover:text-brand-headline border border-brand-border"
                   }`}
                 >
@@ -1344,7 +1321,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   onClick={() => setScrumViewTab("readiness")}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     scrumViewTab === "readiness"
-                      ? "bg-purple-600 text-white shadow-xs"
+                      ? "bg-brand-link-solid text-white shadow-xs"
                       : "bg-brand-surface text-brand-muted hover:text-brand-headline border border-brand-border"
                   }`}
                 >
@@ -1366,7 +1343,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   onClick={() => setScrumViewTab("plan")}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     scrumViewTab === "plan"
-                      ? "bg-indigo-600 text-white shadow-xs"
+                      ? "bg-brand-link-solid text-white shadow-xs"
                       : "bg-brand-surface text-brand-muted hover:text-brand-headline border border-brand-border"
                   }`}
                 >

@@ -22,36 +22,34 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
     status?.status === "ready" && status.ollama_online && !status.model_ready;
 
   return (
-    <div className="flex items-center gap-2 px-3 py-1 rounded-full border border-brand-border bg-brand-card text-xs text-brand-headline font-medium shadow-sm transition-colors duration-200">
+    <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors duration-200">
       {isChecking || isStarting ? (
         <span className="flex items-center gap-1.5 text-brand-body">
           <span className="relative flex h-2 w-2">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
             <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
           </span>
-          {isStarting ? "Starting Engine..." : "Checking Engine..."}
+          {isStarting ? "Starting…" : "Checking…"}
         </span>
       ) : isReady ? (
         <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
           <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
-          <span>
-            Engine Ready {onCloud ? "(Groq)" : status.version ? `(v${status.version})` : ""}
-          </span>
+          <span title="The engine is running and can reach its AI models">{onCloud ? "Online · Groq" : "Online"}</span>
         </span>
       ) : isModelMissing ? (
         <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
           <span className="h-2 w-2 rounded-full bg-amber-500"></span>
-          <span>Model Missing</span>
+          <span>Model missing</span>
         </span>
       ) : isOllamaDown ? (
         <span className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
           <span className="h-2 w-2 rounded-full bg-rose-500"></span>
-          <span>Ollama Offline</span>
+          <span>Ollama offline</span>
         </span>
       ) : (
         <span className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
           <span className="h-2 w-2 rounded-full bg-rose-500"></span>
-          <span>Engine Error</span>
+          <span>Engine offline</span>
         </span>
       )}
 

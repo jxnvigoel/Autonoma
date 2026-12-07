@@ -225,7 +225,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       <div className="h-8 px-4 border-b border-brand-border bg-brand-card flex items-center justify-between text-xs text-brand-headline shrink-0">
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5 font-semibold text-brand-headline">
-            <TerminalIcon className="w-3.5 h-3.5 text-brand-accent" />
+            <TerminalIcon className="w-3.5 h-3.5 text-brand-link" />
             <span>Terminal</span>
           </div>
 
@@ -233,7 +233,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
 
           {cwd && (
             <div className="flex items-center gap-1 text-[11px] text-brand-body font-mono truncate max-w-[320px]">
-              <Folder className="w-3 h-3 text-brand-accent/70 shrink-0" />
+              <Folder className="w-3 h-3 text-brand-link/70 shrink-0" />
               <span className="truncate">{cwd}</span>
             </div>
           )}

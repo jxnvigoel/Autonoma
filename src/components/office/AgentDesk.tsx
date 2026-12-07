@@ -136,7 +136,7 @@ export const AgentDesk: React.FC<AgentDeskProps> = ({
       data-status={status}
       className={`group relative flex flex-col items-center justify-between p-4 rounded-2xl border-2 transition-all duration-200 select-none ${
         isSelected
-          ? "border-brand-accent bg-brand-card shadow-lg ring-2 ring-brand-accent/20"
+          ? "border-brand-link bg-brand-card shadow-lg ring-2 ring-brand-link/20"
           : isUnlocked
           ? `border-brand-border bg-brand-card/90 hover:bg-brand-card shadow-card cursor-pointer ${style.glow}`
           : "border-brand-border/60 bg-brand-subtle/30 opacity-60 cursor-not-allowed"
@@ -147,7 +147,7 @@ export const AgentDesk: React.FC<AgentDeskProps> = ({
       <div className="w-full flex items-center justify-between gap-1 pb-3 mb-2 border-b border-brand-border/60">
         <div className="flex items-center gap-1.5 min-w-0">
           <span
-            className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border uppercase ${style.deskAccent}`}
+            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase ${style.deskAccent}`}
           >
             {roleAbbr}
           </span>
@@ -159,7 +159,7 @@ export const AgentDesk: React.FC<AgentDeskProps> = ({
         {isUnlocked ? (
           <AgentStatusBadge status={status} size="sm" />
         ) : (
-          <span className="inline-flex items-center gap-1 text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-brand-subtle text-brand-body border border-brand-border">
+          <span className="inline-flex items-center gap-1 text-[9px] uppercase px-1.5 py-0.5 rounded bg-brand-subtle text-brand-body border border-brand-border">
             <Lock className="w-2.5 h-2.5" />
             <span>Pipeline</span>
           </span>
@@ -265,7 +265,7 @@ export const AgentDesk: React.FC<AgentDeskProps> = ({
         </div>
 
         {isUnlocked ? (
-          <span className="text-[10px] font-bold text-brand-accent group-hover:underline flex items-center gap-0.5">
+          <span className="text-[10px] font-bold text-brand-link group-hover:underline flex items-center gap-0.5">
             <span>Open</span>
             <span>→</span>
           </span>
@@ -276,7 +276,7 @@ export const AgentDesk: React.FC<AgentDeskProps> = ({
 
       {/* Selected Indicator Pill */}
       {isSelected && (
-        <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-brand-accent text-brand-accent-text text-[9px] font-mono font-bold shadow-xs">
+        <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-brand-link-solid text-brand-accent-text text-[9px] font-mono font-bold shadow-xs">
           ACTIVE COMMAND
         </div>
       )}

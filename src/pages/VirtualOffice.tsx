@@ -1,12 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Header } from "../components/Header";
-import { PixelOfficeFloor } from "../components/office/PixelOfficeFloor";
-import { AgentRoster, RosterAgentItem } from "../components/office/AgentRoster";
 import { CommandCenter } from "../components/office/CommandCenter";
+import { ProjectHome } from "../components/office/ProjectHome";
 import { AgentRoleKey } from "../components/office/AgentAvatars";
 import { useNav } from "../context/NavContext";
 import { useConversation } from "../context/ConversationContext";
-import { EngineStatus, LLMSettings, apiGetLLMSettings } from "../lib/engine";
+import { AgentLiveStatus, EngineStatus, LLMSettings, apiGetLLMSettings } from "../lib/engine";
 import { useModelRoutes } from "../lib/modelRoutes";
 import { AnimatePresence } from "framer-motion";
 import { AlertTriangle } from "lucide-react";
@@ -64,6 +63,7 @@ export const VirtualOffice: React.FC<VirtualOfficeProps> = ({
   const modelRoutes = useModelRoutes();
 
   const [llmSettings, setLlmSettings] = useState<LLMSettings | null>(null);
+
   const nav = useNav();
 
   const loadLLMSettings = async () => {
@@ -288,16 +288,6 @@ export const VirtualOffice: React.FC<VirtualOfficeProps> = ({
     },
   ];
 
-  const rosterAgents: RosterAgentItem[] = desksData.map((d) => ({
-    id: d.roleKey,
-    role: d.roleName,
-    abbr: d.roleAbbr,
-    status: d.status,
-    hasOutput: d.hasOutput,
-    outputName: d.outputName,
-    isUnlocked: d.isUnlocked,
-    attachedSkills: officeStatus?.agents?.[d.roleKey]?.attached_skills || [],
-  }));
 
   const handleSelectAgent = (agentKey: AgentRoleKey) => {
     setActiveOfficeAgent(agentKey);
@@ -349,22 +339,21 @@ export const VirtualOffice: React.FC<VirtualOfficeProps> = ({
 
       {/* Main Floor View */}
       <main className="flex-1 flex flex-col overflow-hidden relative">
-        <PixelOfficeFloor
-          desks={desksData}
-          selectedAgentId={activeOfficeAgent}
-          onSelectAgent={handleSelectAgent}
-          projectName={intakeData?.projectName || "Current Project"}
-          onOpenSettings={() => nav?.openSettings()}
-          isLocalOnly={isLocal}
-          isCloudActive={!isLocal && Boolean(llmSettings?.groq_configured ?? status?.groq_configured)}
-          groqConfigured={Boolean(llmSettings?.groq_configured ?? status?.groq_configured)}
-        />
-
-        {/* Bottom Roster Bar */}
-        <AgentRoster
-          agents={rosterAgents}
-          selectedAgentId={activeOfficeAgent}
-          onSelectAgent={handleSelectAgent}
+        <ProjectHome
+          sessionId={sessionId}
+          projectName={intakeData?.projectName || officeStatus?.project_name || "Current project"}
+          description={officeStatus?.description || undefined}
+          agents={desksData.map((d) => ({
+            roleKey: d.roleKey,
+            roleName: d.roleName,
+            status: d.status as AgentLiveStatus,
+            hasOutput: d.hasOutput,
+            outputName: d.outputName,
+            isUnlocked: d.isUnlocked,
+            model: d.model,
+          }))}
+          onOpenAgent={handleSelectAgent}
+          onOpenChat={onOpenChat}
         />
 
         {/* Command Center Overlay/Panel */}

@@ -132,9 +132,9 @@ const SystemDiagram: React.FC<{ model: ArchitectureModel }> = ({ model }) => {
             .map((b) => (
               <g key={b.id}>
                 <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={12}
-                  fill={b.depth > 1 ? "var(--color-accent)" : "var(--color-subtle)"}
+                  fill={b.depth > 1 ? "var(--color-link)" : "var(--color-subtle)"}
                   fillOpacity={b.depth > 1 ? 0.06 : 0.45}
-                  stroke={b.depth > 1 ? "var(--color-accent)" : "var(--color-border)"}
+                  stroke={b.depth > 1 ? "var(--color-link)" : "var(--color-border)"}
                   strokeOpacity={b.depth > 1 ? 0.45 : 1}
                   strokeDasharray={b.depth > 1 ? "4 3" : undefined} />
                 <text x={b.x + 10} y={b.y + 14} className="fill-brand-body text-[10px] font-semibold uppercase tracking-wide">
@@ -179,7 +179,7 @@ const SystemDiagram: React.FC<{ model: ArchitectureModel }> = ({ model }) => {
                     <ellipse cx={NODE_W / 2} cy={NODE_H} rx={NODE_W / 2} ry={6} className="fill-amber-500/10 stroke-amber-500/60" />
                   </>
                 ) : (
-                  <rect width={NODE_W} height={NODE_H} rx={10} fill="var(--color-card)" stroke="var(--color-accent)" strokeOpacity={0.6} strokeWidth={1.4} />
+                  <rect width={NODE_W} height={NODE_H} rx={10} fill="var(--color-card)" stroke="var(--color-link)" strokeOpacity={0.6} strokeWidth={1.4} />
                 )}
                 {lines.map((l, i) => (
                   <text key={i} x={NODE_W / 2} y={NODE_H / 2 + (i - (lines.length - 1) / 2) * 14 + 4} textAnchor="middle"
@@ -199,7 +199,7 @@ const SystemDiagram: React.FC<{ model: ArchitectureModel }> = ({ model }) => {
             <div key={s.layer} className="rounded-lg border border-brand-border bg-brand-card px-3 py-2 text-xs">
               <div className="text-[10px] uppercase tracking-wide text-brand-body">{s.layer}</div>
               <div className="font-semibold text-brand-headline">{s.choice}</div>
-              {s.refs.length > 0 && <div className="text-[10px] font-mono text-brand-accent">{s.refs.join(" ")}</div>}
+              {s.refs.length > 0 && <div className="text-[10px] font-mono text-brand-link">{s.refs.join(" ")}</div>}
             </div>
           ))}
         </div>
@@ -238,7 +238,7 @@ const DataModel: React.FC<{ model: ArchitectureModel }> = ({ model }) => {
               const x2 = leftToRight ? target.x : target.x + COL_W;
               const bend = target.x === p.x ? -40 : 0;
               return (
-                <path key={`${p.t.name}-${i}`} fill="none" className="stroke-brand-accent" strokeWidth={1.3}
+                <path key={`${p.t.name}-${i}`} fill="none" className="stroke-brand-link" strokeWidth={1.3}
                   d={target.x === p.x
                     ? `M ${p.x} ${y1} C ${p.x + bend} ${y1}, ${p.x + bend} ${y2}, ${p.x} ${y2}`
                     : `M ${x1} ${y1} C ${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2} ${y2}`} />
@@ -248,12 +248,12 @@ const DataModel: React.FC<{ model: ArchitectureModel }> = ({ model }) => {
           {place.map(({ t, x, y }) => (
             <g key={t.name} transform={`translate(${x},${y})`}>
               <rect width={COL_W} height={HEAD + t.columns.length * ROW_H + 8} rx={10} className="fill-brand-card stroke-brand-border" />
-              <rect width={COL_W} height={HEAD} rx={10} fill="var(--color-accent)" fillOpacity={0.15} />
+              <rect width={COL_W} height={HEAD} rx={10} fill="var(--color-link)" fillOpacity={0.15} />
               <text x={10} y={17} className="fill-brand-headline text-[12px] font-bold">{t.name}</text>
-              {t.id && <text x={COL_W - 10} y={17} textAnchor="end" className="fill-brand-accent text-[10px] font-mono">{t.id}</text>}
+              {t.id && <text x={COL_W - 10} y={17} textAnchor="end" className="fill-brand-link text-[10px] font-mono">{t.id}</text>}
               {t.columns.map((c, i) => (
                 <g key={c.name} transform={`translate(0,${HEAD + i * ROW_H})`}>
-                  <text x={10} y={13} className={cn("text-[10.5px] font-mono", c.pk ? "fill-amber-600 font-bold" : c.fk ? "fill-brand-accent" : "fill-brand-headline")}>
+                  <text x={10} y={13} className={cn("text-[10.5px] font-mono", c.pk ? "fill-amber-600 font-bold" : c.fk ? "fill-brand-link" : "fill-brand-headline")}>
                     {c.pk ? "🔑 " : c.fk ? "↗ " : ""}{c.name}
                   </text>
                   <text x={COL_W - 10} y={13} textAnchor="end" className="fill-brand-body text-[10px] font-mono">
@@ -289,10 +289,10 @@ const ApiMap: React.FC<{ model: ArchitectureModel }> = ({ model }) => {
         <div className="text-xs font-semibold text-brand-headline">Endpoints per feature</div>
         {model.endpoints_per_feature.map((f) => (
           <div key={f.feature} className="flex items-center gap-2 text-[11px]">
-            <span className="w-14 font-mono text-brand-accent shrink-0">{f.feature}</span>
+            <span className="w-14 font-mono text-brand-link shrink-0">{f.feature}</span>
             <span className="w-40 truncate text-brand-body shrink-0" title={name(f.feature)}>{name(f.feature)}</span>
             <div className="flex-1 h-3 rounded bg-brand-subtle overflow-hidden">
-              <div className={cn("h-full rounded", f.count ? "bg-brand-accent" : "bg-rose-500")} style={{ width: `${f.count ? (f.count / max) * 100 : 4}%` }} />
+              <div className={cn("h-full rounded", f.count ? "bg-brand-link-solid" : "bg-rose-500")} style={{ width: `${f.count ? (f.count / max) * 100 : 4}%` }} />
             </div>
             <span className="w-6 text-right font-mono text-brand-headline">{f.count}</span>
           </div>
@@ -312,7 +312,7 @@ const ApiMap: React.FC<{ model: ArchitectureModel }> = ({ model }) => {
             <span className={cn("w-14 text-center px-1 py-0.5 rounded border font-mono font-bold shrink-0", METHOD_TONE[e.method])}>{e.method}</span>
             <span className="font-mono text-brand-headline truncate">{e.path}</span>
             <span className="text-brand-body truncate hidden md:inline">{e.summary}</span>
-            <span className="ml-auto font-mono text-brand-accent shrink-0">{[...e.features, e.api_id].filter(Boolean).join(" ")}</span>
+            <span className="ml-auto font-mono text-brand-link shrink-0">{[...e.features, e.api_id].filter(Boolean).join(" ")}</span>
             {e.auth && <span className="text-[10px] text-brand-body shrink-0" title="Needs sign-in">🔒</span>}
           </div>
         ))}
@@ -329,7 +329,7 @@ const Decisions: React.FC<{ model: ArchitectureModel }> = ({ model }) =>
       {model.adrs.map((a) => (
         <div key={a.id} className="rounded-xl border border-brand-border bg-brand-card p-3 text-xs space-y-1">
           <div className="flex items-center gap-2">
-            <span className="font-mono font-bold text-brand-accent">{a.id}</span>
+            <span className="font-mono font-bold text-brand-link">{a.id}</span>
             <span className="font-semibold text-brand-headline">{a.title}</span>
             {a.status && <span className="ml-auto px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] capitalize">{a.status}</span>}
           </div>
@@ -345,10 +345,10 @@ const Decisions: React.FC<{ model: ArchitectureModel }> = ({ model }) =>
 const BuildPlan: React.FC<{ model: ArchitectureModel }> = ({ model }) => (
   <div className="space-y-4">
     {model.build_slices.length ? (
-      <ol className="relative border-l-2 border-brand-accent/40 ml-2 space-y-3">
+      <ol className="relative border-l-2 border-brand-link/40 ml-2 space-y-3">
         {model.build_slices.map((s, i) => (
           <li key={s.title} className="ml-4">
-            <span className="absolute -left-[9px] w-4 h-4 rounded-full bg-brand-accent text-brand-accent-text text-[9px] font-bold flex items-center justify-center">{i + 1}</span>
+            <span className="absolute -left-[9px] w-4 h-4 rounded-full bg-brand-link-solid text-brand-accent-text text-[9px] font-bold flex items-center justify-center">{i + 1}</span>
             <div className="text-xs font-semibold text-brand-headline">{s.title}</div>
             <ul className="mt-1 space-y-0.5 text-[11px] text-brand-body list-disc ml-4">
               {s.items.map((it, j) => <li key={j}>{it.replace(/\*\*|`/g, "")}</li>)}
@@ -420,7 +420,7 @@ export const ArchitectureVisuals: React.FC<{ sessionId: string | null; refreshKe
         {views.map((v) => (
           <button key={v.key} type="button" onClick={() => setView(v.key)}
             className={cn("flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer",
-              view === v.key ? "bg-brand-accent text-brand-accent-text border-brand-accent" : "bg-brand-card text-brand-body border-brand-border hover:text-brand-headline")}>
+              view === v.key ? "bg-brand-link-solid text-brand-accent-text border-brand-link" : "bg-brand-card text-brand-body border-brand-border hover:text-brand-headline")}>
             {v.icon}{v.label}
           </button>
         ))}

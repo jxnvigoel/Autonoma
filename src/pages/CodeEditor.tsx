@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import {
   Bot,
+  FileCode2,
   MessageSquare,
   Sparkles,
   Save,
@@ -408,7 +409,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 {getFileIcon(tab.name)}
                 <span className="truncate max-w-[140px]">{tab.name}</span>
                 {tab.isDirty && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-brand-accent inline-block" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-brand-link-solid inline-block" />
                 )}
                 <span
                   onClick={(e) => handleCloseTab(e, tab.id)}
@@ -447,7 +448,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             className={cn(
               "flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs transition-colors cursor-pointer",
               isTerminalOpen
-                ? "bg-brand-accent/10 border-brand-accent/30 text-brand-accent font-semibold"
+                ? "bg-brand-link/10 border-brand-link/30 text-brand-link font-semibold"
                 : "bg-brand-card hover:bg-brand-subtle border-brand-border text-brand-body hover:text-brand-headline"
             )}
             title="Toggle Terminal Panel"
@@ -462,7 +463,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-card hover:bg-brand-subtle text-brand-body hover:text-brand-headline border border-brand-border text-xs transition-colors cursor-pointer"
             title="Switch to full Chat screen"
           >
-            <MessageSquare className="w-3.5 h-3.5 text-brand-accent" />
+            <MessageSquare className="w-3.5 h-3.5 text-brand-link" />
             <span className="hidden sm:inline">Full Chat</span>
           </button>
 
@@ -472,7 +473,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             className={cn(
               "flex items-center gap-1.5 px-3 py-1 rounded-md font-semibold text-xs border transition-all cursor-pointer shadow-xs",
               isAgentPanelOpen
-                ? "bg-brand-accent text-brand-accent-text border-brand-accent"
+                ? "bg-brand-link-solid text-brand-accent-text border-brand-link"
                 : "bg-brand-card text-brand-headline hover:bg-brand-subtle border-brand-border"
             )}
             title="Toggle AI Agent Side Panel"
@@ -543,7 +544,28 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             </div>
           </div>
 
-          {/* Editable Code Workspace */}
+          {activeTab.id === "empty" ? (
+            <div className="flex-1 flex items-center justify-center p-8 bg-brand-surface">
+              <div className="max-w-md text-center">
+                <span className="mx-auto w-14 h-14 rounded-2xl bg-brand-link/10 text-brand-link flex items-center justify-center">
+                  <FileCode2 className="w-7 h-7" />
+                </span>
+                <h2 className="mt-4 text-lg font-bold text-brand-headline">Pick a file to open it</h2>
+                <p className="mt-1.5 text-sm text-brand-body leading-relaxed">
+                  {source === "project" ? (
+                    <>
+                      <span className="font-semibold text-brand-headline">repo/</span> is the code the agents build; you can edit it.{" "}
+                      <span className="font-semibold text-brand-headline">docs/</span> holds the approved documents (read-only).
+                    </>
+                  ) : source === "folder" ? (
+                    "Choose a file from the explorer on the left."
+                  ) : (
+                    "No project is open. Open one from Projects."
+                  )}
+                </p>
+              </div>
+            </div>
+          ) : (
           <div className="flex-1 flex overflow-hidden relative font-mono text-xs">
             {/* Line Numbers Gutter */}
             <div className="w-12 py-3 bg-brand-subtle/30 text-brand-body/60 text-right pr-3 select-none border-r border-brand-border/60 overflow-hidden shrink-0 font-mono leading-6">
@@ -558,12 +580,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               readOnly={activeTab.readOnly}
               onChange={(e) => handleContentChange(e.target.value)}
               spellCheck={false}
-              className="flex-1 h-full p-3 bg-transparent text-brand-headline resize-none focus:outline-none leading-6 font-mono selection:bg-brand-accent selection:text-brand-accent-text overflow-y-auto whitespace-pre tab-size-2"
+              className="flex-1 h-full p-3 bg-transparent text-brand-headline resize-none focus:outline-none leading-6 font-mono selection:bg-brand-link-solid selection:text-brand-accent-text overflow-y-auto whitespace-pre tab-size-2"
               style={{
                 tabSize: 2,
               }}
             />
           </div>
+
+          )}
 
           {/* Status Bar */}
           <div className="h-6 px-4 bg-brand-card border-t border-brand-border flex items-center justify-between text-[11px] text-brand-body font-mono shrink-0 select-none">

@@ -66,7 +66,7 @@ export const AgentStatusBadge: React.FC<AgentStatusBadgeProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center font-mono font-bold rounded-md border shadow-2xs transition-colors duration-150 uppercase select-none ${c.bg} ${c.text} ${c.border} ${sizeClasses} ${className}`}
+      className={`inline-flex items-center font-bold rounded-md border shadow-2xs transition-colors duration-150 uppercase select-none ${c.bg} ${c.text} ${c.border} ${sizeClasses} ${className}`}
     >
       <span className="relative flex h-1.5 w-1.5">
         {c.pulse && (

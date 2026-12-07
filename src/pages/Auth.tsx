@@ -57,7 +57,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onSignedIn, onBackToLanding 
   };
 
   const input =
-    "w-full rounded-lg border border-brand-border bg-brand-card px-3 py-2 text-sm text-brand-headline outline-none focus:ring-2 focus:ring-brand-accent";
+    "w-full rounded-lg border border-brand-border bg-brand-card px-3 py-2 text-sm text-brand-headline outline-none focus:ring-2 focus:ring-brand-link";
 
   return (
     <div className="min-h-screen bg-brand-bg text-brand-headline flex flex-col transition-colors duration-200">

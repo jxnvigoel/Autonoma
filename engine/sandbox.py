@@ -35,7 +35,9 @@ NETWORK_COMMAND_IDS = {"install"}
 # Write prefixes per role ("" = anywhere in the root).
 ROLE_WRITE_SCOPE: Dict[str, List[str]] = {
     "backend": [""], "frontend": [""], "fullstack": [""], "engineer": [""], "devops": [""],
-    "qa": ["tests/", "reports/qa/"],
+    # QA adds its own test files and never edits the developers' tests (a QA agent once replaced the walking
+    # skeleton's tests with ones that could not run, then reported its own failures as product bugs).
+    "qa": ["tests/test_qa_", "reports/qa/"],
     "perf": ["perf/", "reports/perf/"],
     "tech-lead": [],
     "judge": [],

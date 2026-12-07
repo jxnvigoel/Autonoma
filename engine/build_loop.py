@@ -123,6 +123,19 @@ def init_test_runs_db(db_path: str) -> None:
 
 
 GENERATED_FILES = ("src/schema.sql",)
+DEPLOYMENT_FILE_RE = re.compile(r"(?m)^diff --git a/(Dockerfile|docker-compose[^ ]*|docs/runbook\.md|\.github/|ci/)")
+
+
+def rubric_role(story: Dict[str, Any], diff: str) -> str:
+    """
+    The rubric a story is judged by. The DevOps rubric grades deployment work (container images, runbook, rollback
+    drills); a DevOps story that changes no deployment file is app code and is judged as fullstack work. The
+    walking skeleton, owned by DevOps, scored 2/18 on container and runbook criteria it never had to meet.
+    """
+    role = (story.get("role") or "fullstack").lower()
+    if role == "devops" and not DEPLOYMENT_FILE_RE.search(diff or ""):
+        return "fullstack"
+    return role
 
 
 def _without_generated_files(diff: str) -> str:
@@ -302,7 +315,9 @@ class BuildLoop:
             if (s["status"] == "escalated" and esc.get("to") != "client") \
                     or (s["status"] == "blocked" and str(s.get("blocked_reason", "")).startswith("dependencies not done")):
                 s.update({"status": "todo", "stage": "todo", "rounds": 0, "qa_rounds": 0,
-                          "requeued_from": s["status"], "escalation": None, "blocked_reason": None})
+                          "requeued_from": s["status"], "escalation": None, "blocked_reason": None,
+                          # merged already: start again at Alpha (QA, Judge), not with a new developer run
+                          "resume_from": "alpha" if s.get("merged_sha") else "build"})
         # Resume after a crash or pause: unfinished stories restart; merged ones resume at Alpha.
         for s in stories.values():
             if s["status"] in TERMINAL_STATUSES or s["status"] == "todo":
@@ -431,7 +446,32 @@ class BuildLoop:
             deps = s["story"].get("depends_on", []) or []
             if all(self.state["stories"].get(d, {}).get("status") in DONE_STATUSES for d in deps):
                 out.append(sid)
-        return sorted(out)
+        # First, stories a restart interrupted while their finished code waited for review; then other
+        # interrupted work; then stories not yet tried; last, stories escalated before and requeued.
+        def order(sid: str) -> Tuple[int, str]:
+            s = self.state["stories"][sid]
+            if self._awaiting_review(s):
+                rank = 0
+            elif s.get("requeued_from") == "escalated":
+                rank = 3
+            elif s.get("stage") == "resumed":
+                rank = 1
+            else:
+                rank = 2
+            return rank, sid
+        return sorted(out, key=order)
+
+    @staticmethod
+    def _awaiting_review(s: Dict[str, Any]) -> bool:
+        """Interrupted by a restart after its developer finished and CI passed, before any review."""
+        if s.get("stage") != "resumed":
+            return False
+        hist = s.get("history", [])
+        idx = next((i for i in range(len(hist) - 1, -1, -1) if hist[i].get("kind") == "dev_run"), None)
+        if idx is None or hist[idx].get("status") != "done" or not hist[idx].get("commit"):
+            return False
+        after = hist[idx + 1:]
+        return bool(after) and all(h.get("kind") == "ci" and h.get("green") for h in after)
 
     def run(self) -> Dict[str, Any]:
         self.prepare()
@@ -502,6 +542,11 @@ class BuildLoop:
         role = (story.get("role") or "fullstack").lower()
         dev = self.agent_for(role, story.get("owner"))
         resume_alpha = self.story_state(sid).pop("resume_from", "build") == "alpha"
+        # Interrupted after its developer finished: the code is on the branch, so it goes back to CI and review
+        # instead of paying for a new developer run.
+        st = self.story_state(sid)
+        if not resume_alpha and self._awaiting_review(st):
+            st["resume_review"] = True
         self.set_story(sid, status="building", stage="build", builder=dev["agent_id"], branch=f"story/{sid}")
         self.emit("task.assigned", actor="system", task_id=sid,
                   data={"to": dev["agent_id"], "role": role, "resumed_at": "alpha" if resume_alpha else None})
@@ -520,18 +565,32 @@ class BuildLoop:
 
         # Alpha: QA (and fix rounds), then perf, then Judge.
         judge_feedback = ""
+        # Resumed after QA passed and nothing changed since: go straight to the Judge (QA costs ~30,000 tokens).
+        qa_already_passed = resume_alpha and self._last_qa_passed(sid)
         for qa_round in range(1, self.max_rounds + 1):
             self.set_story(sid, status="qa", stage="qa", qa_rounds=qa_round)
-            qa = self.qa_cycle(story, qa_round, extra_feedback=judge_feedback)
+            if qa_already_passed and qa_round == 1:
+                qa = {"passed": True, "regression": {}, "from_earlier_round": True}
+            else:
+                qa = self.qa_cycle(story, qa_round, extra_feedback=judge_feedback)
             if qa.get("escalate"):
                 self.escalate(sid, "tech-lead", qa["reason"], qa.get("report", ""))
                 return
+            if qa.get("qa_retry"):
+                if qa_round == self.max_rounds:
+                    self.escalate(sid, "tech-lead", "QA's tests could not run against the app", qa["feedback"])
+                    return
+                judge_feedback = qa["feedback"]
+                continue
             if qa["passed"]:
                 judge = self.judge_story(story, merged_diff, qa)
                 if judge["pass"]:
                     break
                 if judge.get("escalate"):
-                    self.escalate(sid, "client", judge["reason"], json.dumps(judge.get("verdict", {}))[:2000])
+                    # A Judge that could not answer is the team's problem (Resume build retries it); only a
+                    # verdict that needs a client decision goes to the client.
+                    self.escalate(sid, judge.get("escalate_to", "client"), judge["reason"],
+                                  json.dumps(judge.get("verdict", {}))[:2000])
                     return
                 judge_feedback = judge["feedback"]
                 fix_base = "main"
@@ -619,18 +678,24 @@ class BuildLoop:
                   purpose: str, feedback: str) -> Dict[str, Any]:
         sid = story["id"]
         role = (story.get("role") or "fullstack").lower()
+        if purpose == "fix":
+            self._set_aside_branch(branch)  # a fix starts from the round it fixes, not an older failed fix
         wt = workspace.create_worktree(self.repo, branch, base=base)
         context = self.story_context(story)
         last_feedback = feedback
         for round_no in range(1, self.max_rounds + 1):
             sandbox = self.sandbox_for(wt, role, sid)
-            if round_no == 1 and purpose == "build" and self.story_state(sid).get("engine_base") \
+            resume_review = round_no == 1 and purpose == "build" and self.story_state(sid).pop("resume_review", False)
+            if round_no == 1 and purpose == "build" and (self.story_state(sid).get("engine_base") or resume_review) \
                     and workspace.changed_files(wt, base=base):
-                # The engine wrote this story's code: straight to CI and the Tech Lead, no developer run.
+                # The engine wrote this story's code, or a developer finished it before a restart: straight to CI
+                # and the Tech Lead, no developer run.
+                note = "resumed: the developer's code was already committed" if resume_review else self.SCAFFOLD_MESSAGE
                 self.emit("task.handoff", actor="system", task_id=sid,
                           data={"to": "ci", "commit": workspace.head_sha(wt), "run_status": "done", "rounds": 0,
-                                "note": self.SCAFFOLD_MESSAGE})
-                self._history(sid, {"kind": "engine_base", "round": round_no, "commit": workspace.head_sha(wt)})
+                                "note": note})
+                self._history(sid, {"kind": "resumed_review" if resume_review else "engine_base", "round": round_no,
+                                    "commit": workspace.head_sha(wt)})
                 ci = devops.run_ci(sandbox)
                 if self._ci_round(sid, round_no, ci):
                     review = self._review_round(story, sid, wt, ci)
@@ -808,28 +873,58 @@ class BuildLoop:
 
     # ------------------------------------------------------------ QA
 
+    def _last_qa_passed(self, sid: str) -> bool:
+        """True when the story's latest QA round passed and no code was committed after it."""
+        for h in reversed(self.story_state(sid).get("history", [])):
+            if h.get("kind") == "qa":
+                return bool(h.get("passed"))
+            if h.get("kind") == "dev_run" and h.get("commit"):
+                return False
+        return False
+
+    def _set_aside_branch(self, branch: str) -> None:
+        """A branch left by an earlier, failed round is renamed archive/..., so the new round starts from its base
+        instead of inheriting that round's files (a QA round once inherited the previous round's broken tests)."""
+        code, _ = workspace.git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], self.repo, check=False)
+        if code != 0:
+            return
+        workspace.remove_worktree(self.repo, os.path.join(self.repo, ".virtualoffice", "wt",
+                                                         workspace.branch_dir_name(branch)))
+        workspace.git(["branch", "-m", branch, f"archive/{branch}-{time.strftime('%Y%m%d-%H%M%S')}"], self.repo,
+                      check=False)
+
     def qa_cycle(self, story: Dict[str, Any], qa_round: int, extra_feedback: str = "") -> Dict[str, Any]:
         sid = story["id"]
         qa_agent = self.agent_for("qa", "qa-1")
         branch = f"qa/{sid}-r{qa_round}"
+        self._set_aside_branch(branch)
         wt = workspace.create_worktree(self.repo, branch, base="main")
         sandbox = self.sandbox_for(wt, "qa", sid)
         acs = (story.get("refs", {}) or {}).get("ac", []) or []
+        qa_file = f"tests/test_qa_{sid.lower().replace('-', '')}.py"
+        server_py = os.path.join(wt, "src", "server.py")
+        has_base = os.path.isfile(server_py) and "def make_server" in open(server_py, encoding="utf-8").read()
         task = "\n".join([
             f"QA for story {sid}: {story.get('title', '')}. The story is merged on main (your worktree, branch {branch}).",
             f"Acceptance criteria: {', '.join(acs) or 'see definition of done'}.",
             "For each AC write at least one test that fails if the criterion is not met. Name the AC id and a TC id "
             "in each test (for example `# TC-014 AC-003`). Add boundary and negative cases: empty, maximum length, "
             "zero, negative, duplicates, wrong permission, expired session, concurrent actions where relevant.",
-            "Write tests under tests/ only. Then run the FULL regression suite with run_tests.",
+            f"Write your tests in {qa_file} only (you may not edit other test files). Then run the FULL regression "
+            "suite with run_tests.",
+            *(["The app is NOT running while tests run. In setUpClass set APP_DATA_DIR to a temporary folder, start "
+               "the app with server.make_server('127.0.0.1', 0) in a daemon thread and use its port, as "
+               "tests/test_skeleton.py does (shown below). Never assume port 8000 or a database file in the project "
+               "folder. Test only this story's acceptance criteria and endpoints."] if has_base else []),
             "Report a bug only with evidence from a real run (failing test name and output). No evidence, no bug.",
             'Finish with {"final": {"status": "done", "tests": [{"id": "TC-..", "ac": "AC-..", "file": "tests/.."}], '
             '"bugs": [{"ac": "AC-..", "severity": "blocker|major|minor", "steps": [], "expected": "", "actual": "", '
             '"evidence": "<failing test name>"}], "handoff_note": "..."}}.',
-            extra_feedback and f"\nThe Judge flagged: {extra_feedback}",
+            extra_feedback and f"\nFeedback from the last round: {extra_feedback}",
         ])
+        preload = [p for p in ("tests/test_skeleton.py", "src/server.py", qa_file) if os.path.isfile(os.path.join(wt, p))]
         run = self.runner(sid, qa_agent, "qa", sandbox, branch).run(task, self.story_context(story, 10000),
-                                                                   task_id=f"{sid}:qa{qa_round}")
+                                                                   task_id=f"{sid}:qa{qa_round}", preload=preload)
         ran_tests_itself = any(e["name"] in ("run_tests", "run") and e["ok"] and
                                isinstance(e["result"], dict) and e["result"].get("command_id") == "test"
                                for e in run.tool_log)
@@ -849,6 +944,21 @@ class BuildLoop:
         uncovered = [ac for ac in acs if not _ac_pattern(ac).search(test_text)]
 
         failing = regression.get("failing_tests", []) or []
+        unreachable = self._qa_tests_could_not_reach_app(regression, failing)
+        if unreachable:
+            # QA's own tests could not reach the app: QA's mistake, not a product bug. QA tries again; the developer
+            # is not sent to fix code that nothing showed to be wrong.
+            self.record_review(sid, qa_agent["agent_id"], "qa", False,
+                               {"round": qa_round, "qa_tests_could_not_run": unreachable})
+            self.emit("qa.completed", actor=qa_agent["agent_id"], task_id=sid,
+                      data={"round": qa_round, "passed": False, "bugs": 0, "uncovered": [],
+                            "note": "QA's tests could not reach the app; QA tries again"})
+            self._history(sid, {"kind": "qa", "round": qa_round, "passed": False, "qa_tests_could_not_run": unreachable})
+            workspace.remove_worktree(self.repo, wt)
+            return {"passed": False, "qa_retry": True, "branch": branch, "feedback": (
+                f"Your tests could not reach the app ({unreachable}). The app is not running during tests: start it "
+                f"inside {qa_file} with server.make_server('127.0.0.1', 0) in a daemon thread, as "
+                f"tests/test_skeleton.py does, and use APP_DATA_DIR set to a temporary folder.")}
         claimed_bugs = [b for b in (run.envelope.get("bugs") or []) if isinstance(b, dict)]
         bugs, discarded = [], []
         for b in claimed_bugs:
@@ -916,6 +1026,24 @@ class BuildLoop:
         workspace.remove_worktree(self.repo, wt)
         return {"passed": False, "branch": branch, "feedback": "\n".join(feedback_lines), "report": report,
                 "bugs": bugs}
+
+    @staticmethod
+    def _qa_tests_could_not_reach_app(regression: Dict[str, Any], failing: List[str]) -> str:
+        """The reason, when the suite failed only because QA's tests could not connect to an app they assumed was
+        running; "" otherwise (a real failure stays a bug)."""
+        if regression.get("ok"):
+            return ""
+        if failing and not all("test_qa_" in f for f in failing):
+            return ""
+        try:
+            with open(regression.get("log_path") or "", "r", encoding="utf-8", errors="ignore") as f:
+                log = f.read()
+        except OSError:
+            log = str(regression.get("first_error") or "") + str(regression.get("tail") or "")
+        for signature in ("ConnectionRefusedError", "Connection refused", "[Errno 61]", "[Errno 111]"):
+            if signature in log:
+                return f"{signature} in {', '.join(failing) or 'the test run'}"
+        return ""
 
     def render_qa_report(self, story: Dict[str, Any], qa_round: int, run: RunResult, regression: Dict[str, Any],
                          uncovered: List[str], bugs: List[Dict[str, Any]], discarded: List[Dict[str, Any]],
@@ -986,11 +1114,65 @@ class BuildLoop:
 
     # ------------------------------------------------------------ judge
 
+    SKELETON_CHECKS = (
+        ("health_check", "test_health_check_answers", "GET /health answers"),
+        ("migrations", "test_migrations_create_every_table_in_the_schema",
+         "migrations create every table of docs/schema.md"),
+        ("end_to_end_request", "test_one_request_from_the_page_through_the_api_to_the_database",
+         "one request goes from the page through the API to the database"),
+        ("backup_restore", "test_backup_and_restore", "backup and restore work"),
+    )
+
+    def judge_skeleton(self, story: Dict[str, Any], qa: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The walking skeleton is judged on what it is meant to deliver, by running its own tests on main: no model
+        calls. The full product rubric (login, API contract, screen states) belongs to the stories that build those
+        features; applied to the skeleton it failed ST-001 at 11/18 and sent unchanged code round the loop.
+        """
+        sid = story["id"]
+        box = Sandbox(self.repo, "judge", {"skeleton": "python3 -m unittest tests.test_skeleton -v"},
+                      log_dir=os.path.join(self.log_root, sid), write_scope=[])
+        run = box.run("skeleton")
+        try:
+            with open(run["log_path"], encoding="utf-8") as f:
+                output = f.read()
+        except OSError:
+            output = ""
+        scores, must_fail = [], []
+        for cid, test, what in self.SKELETON_CHECKS:
+            ok = bool(re.search(rf"^{test} \(.*\) \.\.\. ok$", output, re.M))
+            scores.append({"criterion": cid, "score": 3 if ok else 0, "max": 3,
+                           "evidence": f"tests/test_skeleton.py::{test} {'passed' if ok else 'did not pass'}",
+                           "fix": "" if ok else f"make sure {what} ({test} in tests/test_skeleton.py)"})
+            if not ok:
+                must_fail.append(cid)
+        qa_ok = bool(qa.get("passed"))
+        scores.append({"criterion": "qa_regression", "score": 3 if qa_ok else 0, "max": 3,
+                       "evidence": "QA passed" if qa_ok else "QA did not pass", "fix": "" if qa_ok else "fix QA's bugs"})
+        if not qa_ok:
+            must_fail.append("qa_regression")
+        total = sum(s["score"] for s in scores)
+        max_total = 3 * len(scores)
+        passed = not must_fail and run.get("ok", False)
+        verdict = {"story": sid, "rubric": "walking skeleton (engine checks, no model calls)", "scores": scores,
+                   "total": total, "max": max_total, "threshold": max_total, "must_pass_failed": must_fail,
+                   "unsupported_claims": [], "degraded": False, "pass": passed, "log_path": run.get("log_path")}
+        self.record_test_run(sid, "judge-skeleton", run)
+        self.record_review(sid, "engine", "judge", passed, verdict, score=total, max_score=max_total)
+        self.emit("judge.completed", actor="engine", task_id=sid,
+                  data={"pass": passed, "total": total, "max": max_total, "must_pass_failed": must_fail,
+                        "rubric": "walking skeleton"})
+        self._history(sid, {"kind": "judge", "pass": passed, "total": total, "max": max_total, "skeleton": True})
+        feedback = "\n".join(f"- {s['criterion']}: {s['fix']}" for s in scores if s["score"] < s["max"])
+        return {"pass": passed, "verdict": verdict, "feedback": feedback or "The skeleton's own tests failed."}
+
     def judge_story(self, story: Dict[str, Any], diff: str, qa: Dict[str, Any]) -> Dict[str, Any]:
         sid = story["id"]
+        if self.story_state(sid).get("engine_base"):
+            return self.judge_skeleton(story, qa)
         if int(story.get("points") or 0) <= 1:
             return {"pass": True, "skipped": True, "reason": "trivial story (<= 1 point, CI green)"}
-        role = (story.get("role") or "fullstack").lower()
+        role = rubric_role(story, diff)
         rubric = self._load_json(os.path.join(SKILLS_DIR, role, "rubric.json"), None) or \
             self._load_json(os.path.join(SKILLS_DIR, "fullstack", "rubric.json"), {"criteria": []})
         criteria = rubric.get("criteria", [])
@@ -1015,7 +1197,8 @@ class BuildLoop:
             if result.status == "done" and isinstance(result.envelope.get("scores"), list):
                 break
         else:
-            return {"pass": False, "escalate": True, "reason": "LLM Judge unavailable or returned an invalid verdict"}
+            return {"pass": False, "escalate": True, "escalate_to": "tech-lead",
+                    "reason": "LLM Judge unavailable or returned an invalid verdict"}
 
         by_id = {c["id"]: c for c in criteria}
         scores, total, max_total, must_fail = [], 0, 0, []
