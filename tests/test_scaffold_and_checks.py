@@ -96,7 +96,7 @@ class EnsureScaffoldTest(unittest.TestCase):
         self.assertTrue(any(h.startswith("archive/story/ST-002-") for h in heads.split()))
         skel_wt = workspace.create_worktree(repo, "story/ST-001")
         self.assertTrue(os.path.isfile(os.path.join(skel_wt, "src", "schema.sql")))
-        self.assertEqual(loop.preload_paths(skel_wt)[0], "src/server.py")
+        self.assertEqual(loop.preload_paths(skel_wt)[0], "src/web.py")  # feature-module layout: helpers first
         self.assertNotIn("src/schema.sql", loop.preload_paths(skel_wt))
         self.assertEqual(loop.ensure_scaffold([self.SKELETON]), ([], None))  # once only
 
@@ -168,11 +168,12 @@ class RuntimeChecksTest(unittest.TestCase):
 
     def test_an_attempt_that_changes_nothing_is_warned_then_ended(self):
         listing = {"tool_calls": [{"name": "list_files", "input": {}}]}
-        res = self._runner([listing] * 10).run("task", "ctx", "t")
+        res = self._runner([listing] * 14).run("task", "ctx", "t")
         self.assertEqual(res.status, "blocked")
-        self.assertEqual(res.error, "no file changed in 6 rounds")
-        self.assertEqual(len(self.prompts), 6)
-        self.assertIn("You have changed no file in 4 rounds", self.prompts[4])
+        self.assertEqual(res.error, "no file changed in 10 rounds")
+        self.assertEqual(len(self.prompts), 10)
+        self.assertIn("You have changed no file in 3 rounds", self.prompts[3])
+        self.assertIn("Stop reading", self.prompts[3])  # re-reading the same listing is called out first
 
 
 if __name__ == "__main__":

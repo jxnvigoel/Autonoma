@@ -14,6 +14,8 @@ from those records. Budget exhaustion pauses the build; it resumes from build_st
 """
 
 import os
+import tempfile
+import sys
 import re
 import json
 import shutil
@@ -22,22 +24,24 @@ import logging
 import threading
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from llm_client import BudgetExhaustedError
-    from sandbox import Sandbox
+    from sandbox import Sandbox, scrubbed_env
     from agent_runtime import AgentRunner, RunResult
+    from task_fit import developer_task
     from retriever import index_project, retrieve, ID_RE
     import workspace
     import events
     import devops
 except ImportError:
     from engine.llm_client import BudgetExhaustedError
-    from engine.sandbox import Sandbox
+    from engine.sandbox import Sandbox, scrubbed_env
     from engine.agent_runtime import AgentRunner, RunResult
+    from engine.task_fit import developer_task
     from engine.retriever import index_project, retrieve, ID_RE
     from engine import workspace, events, devops
 
@@ -153,6 +157,61 @@ def _without_generated_files(diff: str) -> str:
     return note + "".join(kept)
 
 
+def schema_digest(src_dir: str, cap: int = 2500) -> str:
+    """One line per table, "name: col1, col2, ...", from src/schema.sql and src/migrations/*.sql."""
+    texts = []
+    for path in [os.path.join(src_dir, "schema.sql")] + sorted(
+            os.path.join(src_dir, "migrations", f) for f in (os.listdir(os.path.join(src_dir, "migrations"))
+                                                             if os.path.isdir(os.path.join(src_dir, "migrations")) else [])
+            if f.endswith(".sql")):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                texts.append(f.read())
+        except OSError:
+            pass
+    sql = re.sub(r"--[^\n]*", "", "\n".join(texts))
+    out = []
+    for m in re.finditer(r"(?is)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?(\w+)[\"`\]]?\s*\((.*?)\)\s*;", sql):
+        cols = []
+        for part in re.split(r",(?![^()]*\))", m.group(2)):
+            word = part.strip().split()
+            if word and word[0].upper() not in ("PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"):
+                cols.append(word[0].strip('"`[]'))
+        out.append(f"{m.group(1)}: {', '.join(cols)}")
+    text = "\n".join(out)
+    return text if len(text) <= cap else text[:cap] + " …"
+
+
+# False: a developer agent builds every story; code the skill library wrote is its starting point, and the Tech Lead,
+# QA and the Judge check the result as usual. True would send a story the skills cover completely straight to CI.
+SKILLS_SKIP_DEVELOPER = False
+
+
+# route("GET", "/p", ...), @route("/p", methods=["GET"]), route("/p", "GET"): first two string arguments.
+ROUTE_CALL_RE = re.compile(r"""\broute\(\s*['"]([^'"]+)['"]\s*(?:,\s*(?:methods\s*=\s*\[\s*)?['"]([^'"]+)['"])?""")
+HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+
+# A fix that edits the API contract, schema or an ADR (developers may not; the Architect owns them).
+CONTRACT_EDIT_RE = re.compile(r"(openapi\.ya?ml|schema\.md|\bADR-\d+)", re.I)
+# A plan can protect its API without any story that lets someone sign in, or leave the preview with no data: the
+# engine adds those stories (their titles trigger the skill library's sign-in and demo-data packs).
+SIGN_IN_STORY_RE = re.compile(r"\b(log[ -]?in|sign[ -]?in|sign[ -]?up|regist(er|ration))\b", re.I)
+APP_SHELL_STORY_RE = re.compile(r"\b(nav(igation|bar)?|menu|app shell|home ?page|landing page)\b", re.I)
+PAGE_STORY_RE = re.compile(r"\b(page|screen|dashboard|ui|display|render)\b", re.I)
+DEMO_DATA_STORY_RE = re.compile(r"\b(seed|demo|sample) data\b|\bpopulate\b", re.I)
+SECURED_CONTRACT_RE = re.compile(r"(?m)^\s*(security\s*:|['\"]?401['\"]?\s*:)")
+LOGIN_PATH_RE = re.compile(r"(?m)^\s*['\"]?/[^\s:'\"]*(login|sign-?in|sessions?)\b", re.I)
+
+
+def perf_failure_reason(perf: Dict[str, Any]) -> str:
+    """Distinguish a failed measurement from evidence preservation."""
+    if perf.get("evidence_status") == "merge_failed":
+        if perf.get("execution_status") == "failed":
+            return "performance run and evidence merge failed"
+        return "performance evidence merge failed"
+    return "performance SLOs not met"
+
+
 class BuildLoop:
     def __init__(self, session_id: str, projects_dir: Optional[str] = None, db_path: Optional[str] = None,
                  parallelism: Optional[int] = None, max_rounds: Optional[int] = None):
@@ -167,7 +226,7 @@ class BuildLoop:
                 from llm_client import default_llm_client
             except ImportError:
                 from engine.llm_client import default_llm_client
-            parallelism = (int(default_llm_client.router.get("build_parallelism_cloud", 2))
+            parallelism = (int(default_llm_client.router.get("build_parallelism_cloud", 4))
                            if default_llm_client.cloud_allowed(session_id) else 1)
         self.parallelism = max(1, parallelism)
         self.max_rounds = max_rounds or build_round_limit()
@@ -270,11 +329,13 @@ class BuildLoop:
         # Gate 3 UAT bugs re-enter Stage 6 as extra stories (kept apart so the readiness hash stays valid).
         uat = self._load_json(os.path.join(self.pdir, "uat_stories.json"), {"stories": []})
         backlog = {**backlog, "stories": list(backlog["stories"]) + list(uat.get("stories", []))}
+        backlog = {**backlog, "stories": list(backlog["stories"]) + self._completion_stories(backlog["stories"])}
         self.allow = devops.get_allowlist(self.session_id, self.projects_dir)
         if not self.allow.get("approved"):
             raise RuntimeError("command allowlist is not approved (Handbook 23.4.1); approve it before building")
         self.repo = workspace.ensure_repo(self.session_id, self.projects_dir)
         restarted, skeleton_sid = self.ensure_scaffold(backlog["stories"])
+        restarted += [sid for sid in self.ensure_layout() if sid not in restarted]
         qa_log = self._load_json(os.path.join(self.pdir, "qa_log.json"), [])
         self.items = index_project(self.docs_dir, qa_log, backlog)
         try:
@@ -310,11 +371,60 @@ class BuildLoop:
         # Pressing Resume build is the person's decision to try again: stories escalated inside the team
         # (to the Tech Lead or the Architect) and the stories only blocked behind them start over. A story
         # escalated to the client waits for the client's answer.
+        # The client's answers to developers' questions (POST /build/answer): the story starts again with the answer.
+        answers_path = os.path.join(self.pdir, "client_answers.json")
+        answers = self._load_json(answers_path, {})
+        for sid, ans in list(answers.items()):
+            s = stories.get(sid)
+            esc = (s or {}).get("escalation") or {}
+            if s and s["status"] == "escalated" and esc.get("to") == "client":
+                s.update({"status": "todo", "stage": "todo", "rounds": 0, "qa_rounds": 0, "escalation": None,
+                          "blocked_reason": None, "requeued_from": "client",
+                          "resume_from": "alpha" if s.get("merged_sha") else "build",
+                          "carry_feedback": f"The client answered your question.\nQuestion: {esc.get('detail', '')}\n"
+                                            f"Answer: {ans}"})
+                s.setdefault("history", []).append({"kind": "client_answer", "answer": ans, "at": _now()})
+            answers.pop(sid, None)
+        if os.path.exists(answers_path):
+            with open(answers_path, "w", encoding="utf-8") as f:
+                json.dump(answers, f, indent=2)
+        # A developer's question that went to the client before the Tech Lead answered questions (or that the client
+        # has not answered) gets one more try inside the team: the Tech Lead answers it if the developer still asks.
+        for s in stories.values():
+            esc = s.get("escalation") or {}
+            if s["status"] == "escalated" and esc.get("to") == "client" and not s.get("tech_lead_retry") \
+                    and esc.get("reason") == "developer needs client input":
+                s.update({"status": "todo", "stage": "todo", "rounds": 0, "qa_rounds": 0, "escalation": None,
+                          "blocked_reason": None, "requeued_from": "client_question", "tech_lead_retry": True,
+                          "resume_from": "alpha" if s.get("merged_sha") else "build",
+                          "carry_feedback": f"Earlier you asked: {esc.get('detail', '')}\nHow to build or test is the "
+                                            f"team's decision: decide it from the acceptance criteria and the docs. "
+                                            f"If you still need an answer, ask again: the Tech Lead answers it."})
+        # A story escalated because its approved branch could not merge is rebuilt on current main (once), with
+        # its approved change as the reference; retrying the stale branch would hit the same conflicts.
+        for s in stories.values():
+            esc = s.get("escalation") or {}
+            if s["status"] == "escalated" and str(esc.get("reason", "")).startswith("merge conflict merging story/") \
+                    and not s.get("rebuilt_on_main"):
+                branch = f"story/{s['id']}"
+                _, approved = workspace.git(["diff", f"main...{branch}"], self.repo, check=False)
+                self._set_aside_branch(branch)
+                s.update({"status": "todo", "stage": "todo", "rounds": 0, "qa_rounds": 0, "escalation": None,
+                          "blocked_reason": None, "requeued_from": "merge_conflict", "rebuilt_on_main": True,
+                          "resume_from": "build", "carry_feedback": (
+                              "Your change was approved, but it could not be merged: main changed the same files since. "
+                              "Build this story again on current main (your branch now starts from it). Reuse what "
+                              "still fits; keep main's code for other stories and add this story's behaviour on top, "
+                              "in this story's own files where you can.\nYour approved change, for reference:\n"
+                              + _without_generated_files(approved[:40000])[:15000])})
+                s.setdefault("history", []).append({"kind": "rebuild_on_main", "at": _now()})
         for s in stories.values():
             esc = s.get("escalation") or {}
             if (s["status"] == "escalated" and esc.get("to") != "client") \
                     or (s["status"] == "blocked" and str(s.get("blocked_reason", "")).startswith("dependencies not done")):
                 s.update({"status": "todo", "stage": "todo", "rounds": 0, "qa_rounds": 0,
+                          # what CI or the Tech Lead last asked for: the next developer starts from it
+                          "carry_feedback": (esc.get("detail") or "") if s["status"] == "escalated" else "",
                           "requeued_from": s["status"], "escalation": None, "blocked_reason": None,
                           # merged already: start again at Alpha (QA, Judge), not with a new developer run
                           "resume_from": "alpha" if s.get("merged_sha") else "build"})
@@ -384,6 +494,57 @@ class BuildLoop:
             restarted.append(sid)
         return restarted, sid
 
+    LAYOUT_MESSAGE = "feature-module layout (src/web.py, src/routes/, src/migrations/) by the engine"
+
+    def ensure_layout(self) -> List[str]:
+        """
+        Python stack: moves an app generated before feature modules to the current layout, once, on main. Each story
+        then adds src/routes/<feature>.py and src/migrations/NNN_<name>.sql instead of editing src/server.py, which
+        stops fitting a free-tier model request after a few stories (developers re-read it until the run gave up).
+        Unmerged story branches made on the old layout are set aside so those stories start on the new one.
+        Returns the ids of the stories set aside.
+        """
+        if self.allow.get("stack", "python") != "python" or workspace.current_branch(self.repo) != "main":
+            return []
+        try:
+            import scaffold
+        except ImportError:
+            from engine import scaffold
+        _, dirty = workspace.git(["status", "--porcelain"], self.repo, check=False)
+        if dirty.strip():
+            return []
+        changed = scaffold.upgrade_layout(self.repo)
+        if changed:
+            sha = workspace.commit_all(self.repo, f"chore: {self.LAYOUT_MESSAGE}", expected_branch="main")
+            self.emit("scaffold.generated", actor="system", data={"files": changed, "commit": sha, "layout": True})
+        else:
+            # Already upgraded: still catch branches left on the old layout by an earlier run.
+            _, sha = workspace.git(["log", "-1", "--format=%H", "--fixed-strings", f"--grep={self.LAYOUT_MESSAGE}",
+                                    "main"], self.repo, check=False)
+            sha = sha.strip()
+            if not sha:
+                return []
+        restarted = []
+        saved = (self._load_json(self.state_path, {}) or {}).get("stories", {})
+        _, heads = workspace.git(["for-each-ref", "--format=%(refname:short)", "refs/heads/story", "refs/heads/fix"],
+                                 self.repo, check=False)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for branch in [b for b in heads.split() if b]:
+            # A branch that does not contain the layout commit was made on the old layout, with or without
+            # commits of its own: its developer would look for src/web.py and stop.
+            code, _ = workspace.git(["merge-base", "--is-ancestor", sha, branch], self.repo, check=False)
+            if code == 0:
+                continue
+            if (saved.get(branch.split("/", 1)[1].split("-r")[0]) or {}).get("status") in DONE_STATUSES:
+                continue  # a finished story's branch: merged already, nothing to redo
+            workspace.remove_worktree(self.repo, os.path.join(self.repo, ".virtualoffice", "wt",
+                                                             workspace.branch_dir_name(branch)))
+            workspace.git(["branch", "-m", branch, f"archive/{branch}-{stamp}"], self.repo, check=False)
+            sid = branch.split("/", 1)[1].split("-r")[0]
+            if sid not in restarted:
+                restarted.append(sid)
+        return restarted
+
     def preload_paths(self, wt: str, limit_chars: int = 9000) -> List[str]:
         """The app's own files to show the developer from the first round: no rounds spent listing and reading."""
         candidates = []
@@ -394,9 +555,13 @@ class BuildLoop:
                     if fn.endswith((".py", ".html", ".js", ".css")):
                         full = os.path.join(dirpath, fn)
                         candidates.append((os.path.relpath(full, wt).replace(os.sep, "/"), os.path.getsize(full)))
-        # The server (where endpoints go) first, then small files; generated helpers the story rarely needs last.
-        rarely = ("src/seed.py", "src/backup.py", "src/restore.py", "src/static/styles.css")
-        candidates.sort(key=lambda c: (c[0] != "src/server.py", c[0] in rarely, c[0].startswith("tests/"), c[1]))
+        # With feature modules, the helpers (src/web.py) come first and src/server.py is not needed; on the old
+        # layout the server (where endpoints went) comes first. Generated helpers the story rarely needs come last.
+        modular = os.path.isfile(os.path.join(wt, "src", "web.py"))
+        first = "src/web.py" if modular else "src/server.py"
+        rarely = ("src/seed.py", "src/backup.py", "src/restore.py", "src/static/styles.css", "src/migrate.py",
+                  "src/routes/__init__.py") + (("src/server.py",) if modular else ())
+        candidates.sort(key=lambda c: (c[0] != first, c[0] in rarely, c[0].startswith("tests/"), c[1]))
         out, used = [], 0
         for rel, size in candidates:
             if size == 0 or used + size > limit_chars:
@@ -416,10 +581,79 @@ class BuildLoop:
                 return a
         return {"agent_id": preferred or f"{role}-1", "role": role, "token_cap": 120_000}
 
+    def _completion_stories(self, stories: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Stories a usable app needs that the plan left out, decided once and kept in completion_stories.json (apart
+        from the backlog, like Gate 3 UAT stories, so the readiness hash stays valid):
+          - sign-in: the contract protects endpoints (security or 401 responses) but no story and no contract path
+            lets anyone sign in, so every page of the finished app would answer "unauthorized";
+          - demo data: no story seeds the database, so the preview opens on empty lists.
+        Each comes with a qa_log entry stating what it must do; their titles trigger the skill library's
+        auth-email-password + login-page and seed-demo packs.
+        """
+        path = os.path.join(self.pdir, "completion_stories.json")
+        saved = self._load_json(path, None)
+        if isinstance(saved, dict):
+            return list(saved.get("stories", []))
+        if not stories:
+            return []
+        text = "\n".join("%s\n%s" % (s.get("title", ""), s.get("description", "")) for s in stories)
+        try:
+            with open(os.path.join(self.docs_dir, "openapi.yaml"), encoding="utf-8") as f:
+                spec = f.read()
+        except OSError:
+            spec = ""
+        uat = self._load_json(os.path.join(self.pdir, "uat_stories.json"), {"stories": []})
+        nums = [int(s["id"].split("-")[1]) for s in list(stories) + list(uat.get("stories", []))
+                if str(s.get("id", "")).count("-") == 1 and s["id"].split("-")[1].isdigit()]
+        qa_path = os.path.join(self.pdir, "qa_log.json")
+        qa_log = self._load_json(qa_path, [])
+        q_nums = [int(q["id"].split("-")[1]) for q in qa_log
+                  if str(q.get("id", "")).startswith("Q-") and q["id"].split("-")[1].isdigit()]
+        first = stories[0]["id"]
+        wanted = []
+        if SECURED_CONTRACT_RE.search(spec) and not SIGN_IN_STORY_RE.search(text) and not LOGIN_PATH_RE.search(spec):
+            wanted.append(("Sign-in page: users sign up, log in and log out",
+                           "The API answers 401 without a session, but nothing lets a person get one. Add sign up, "
+                           "log in, log out and current user endpoints under /api/v1/auth/ and a page "
+                           "src/static/login.html that stores the token where the pages' API client reads it "
+                           "(localStorage app.token) and returns to ?next=. A token from log in must be accepted by "
+                           "every existing protected endpoint: reuse the app's own session and password code in "
+                           "src/auth.py (add what is missing there) instead of a second session store. Keep every "
+                           "existing test passing."))
+        if PAGE_STORY_RE.search(text) and not APP_SHELL_STORY_RE.search(text):
+            wanted.append(("App shell: home page with navigation menu linking every page",
+                           "Each page is built by its own story and nothing ties them together: the home page must "
+                           "link to every page (navigation menu with Log in / Log out), every page must load files "
+                           "that exist, use the login token where the login page and src/static/api.js keep it, and "
+                           "pages served by routes must be sent as HTML."))
+        if not DEMO_DATA_STORY_RE.search(text):
+            wanted.append(("Demo data: seed the database with sample data for the preview",
+                           "The preview opens on empty lists. Provide src/seed_demo.py (python3 -m src.seed_demo N "
+                           "adds N valid rows to every schema table, parents first) and make python3 -m src.seed run "
+                           "it when the main tables are empty, so a fresh preview shows data on every page."))
+        extra = []
+        for i, (title, need) in enumerate(wanted):
+            q_id = "Q-%03d" % ((max(q_nums) if q_nums else 0) + 1 + i)
+            qa_log.append({"id": q_id, "question": "Engine check: what does a usable app still need?", "answer": need,
+                           "source": "engine_gap", "at": _now()})
+            extra.append({"id": "ST-%03d" % ((max(nums) if nums else 0) + 1 + i), "title": title, "description": need,
+                          "role": "fullstack", "points": 2, "source": "engine_gap",
+                          "refs": {"features": [], "ac": [], "api": [], "tables": [], "q": [q_id]},
+                          "depends_on": [first], "needs_perf": False,
+                          "definition_of_done": [q_id + " is met", "A test covers it", "Tech Lead approved",
+                                                 "Full regression suite green"]})
+        if extra:
+            with open(qa_path, "w", encoding="utf-8") as f:
+                json.dump(qa_log, f, indent=2)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"stories": extra, "at": _now()}, f, indent=2)
+        return extra
+
     def story_context(self, story: Dict[str, Any], budget_chars: int = 16000) -> str:
         refs = story.get("refs", {}) or {}
         ids = [story["id"]]
-        for key in ("ac", "features", "api", "tables", "adr", "nfr"):
+        for key in ("ac", "features", "api", "tables", "adr", "nfr", "q"):
             ids += refs.get(key, []) or []
         ctx = retrieve(self.items, ids, budget_chars=budget_chars)
         missing = f"\n\nNot found in project docs (do not guess them): {', '.join(ctx['missing'])}" if ctx["missing"] else ""
@@ -480,17 +714,29 @@ class BuildLoop:
         self.save_state()
         self.emit("phase.entered", actor="system", data={"phase": "build"})
         try:
-            while True:
-                ready = self.ready_stories()
-                if not ready:
-                    break
-                batch = ready[:self.parallelism]
-                if self.parallelism == 1:
-                    for sid in batch:
-                        self.build_story(sid)
-                else:
-                    with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
-                        list(pool.map(self.build_story, batch))
+            if self.parallelism == 1:
+                while True:
+                    ready = self.ready_stories()
+                    if not ready:
+                        break
+                    self.build_story(ready[0])
+            else:
+                # Rolling schedule: a story starts as soon as a slot is free and its dependencies are done. (Waiting
+                # for a whole batch let one slow story keep every ready story idle.)
+                with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
+                    running: Dict[Any, str] = {}
+                    while True:
+                        for sid in self.ready_stories():
+                            if len(running) >= self.parallelism:
+                                break
+                            if sid not in running.values():
+                                running[pool.submit(self.build_story, sid)] = sid
+                        if not running:
+                            break
+                        finished, _ = wait(list(running), return_when=FIRST_COMPLETED)
+                        for fut in finished:
+                            running.pop(fut, None)
+                            fut.result()  # a budget pause or crash stops the build as before
         except BudgetExhaustedError as e:
             for sid, s in self.state["stories"].items():
                 if s["status"] not in TERMINAL_STATUSES and s["status"] != "todo":
@@ -554,7 +800,12 @@ class BuildLoop:
         if resume_alpha:
             merged_diff = self.story_state(sid).get("merged_diff", "")
         else:
-            cycle = self.dev_cycle(story, dev, f"story/{sid}", "main", purpose="build", feedback="")
+            carried = self.story_state(sid).get("carry_feedback") or ""
+            if carried:
+                carried = ("This story was attempted before. The code so far is on your branch; this is what was "
+                           "still wrong when the last attempt ended. Fix exactly this:\n" + carried)
+                self.set_story(sid, carry_feedback="")
+            cycle = self.dev_cycle(story, dev, f"story/{sid}", "main", purpose="build", feedback=carried)
             if not cycle["approved"]:
                 self.escalate(sid, cycle["escalate_to"], cycle["reason"], cycle.get("last_feedback", ""))
                 return
@@ -571,6 +822,8 @@ class BuildLoop:
             self.set_story(sid, status="qa", stage="qa", qa_rounds=qa_round)
             if qa_already_passed and qa_round == 1:
                 qa = {"passed": True, "regression": {}, "from_earlier_round": True}
+            elif SKILLS_SKIP_DEVELOPER and qa_round == 1 and self.story_state(sid).get("skill_complete") and not judge_feedback:
+                qa = self.regression_only_qa(sid)
             else:
                 qa = self.qa_cycle(story, qa_round, extra_feedback=judge_feedback)
             if qa.get("escalate"):
@@ -615,21 +868,95 @@ class BuildLoop:
         perf = self.perf_check(story)
         status = "done" if perf["status"] in ("passed", "not_needed") else "done_perf_not_run"
         if perf["status"] == "failed":
-            self.escalate(sid, "architect", "performance SLOs not met", json.dumps(perf)[:2000])
+            self.escalate(sid, "architect", perf_failure_reason(perf), json.dumps(perf)[:2000])
             return
         self.set_story(sid, status=status, stage="done", perf=perf)
+        try:  # skill mining: a feature module or page the library did not write is proposed as a new skill
+            try:
+                import skill_library as sl
+            except ImportError:
+                from engine import skill_library as sl
+            if sl.propose_from_story(self.session_id, story, self.story_state(sid), merged_diff, self.repo,
+                                     db_path=self.db_path):
+                self.emit("skills.proposed", actor="system", task_id=sid, data={"story": sid})
+        except Exception:
+            pass
         self.emit("task.done", actor="system", task_id=sid, data={"status": status, "perf": perf["status"]})
         self.write_daily_report()
 
     def merge(self, sid: str, branch: str, wt: str, message: str) -> bool:
         with self._merge_lock:
             ok, info = workspace.merge_branch(self.repo, branch, message)
+        if not ok and self._bring_main_in(sid, branch, wt):
+            # main moved on while the story was built: main is merged into the branch, CI is green again, retry.
+            with self._merge_lock:
+                ok, info = workspace.merge_branch(self.repo, branch, message)
+        if not ok and branch.startswith("story/") and not self.story_state(sid).get("rebuilt_on_main"):
+            # The branch is too far behind main to merge (main changed the same files since). Once, the story is
+            # built again on a fresh branch from current main, with its approved change as the reference.
+            approved = _without_generated_files(workspace.diff_against(wt, max_chars=40000))[:15000]
+            self._set_aside_branch(branch)
+            self._history(sid, {"kind": "rebuild_on_main", "reason": info[:500]})
+            self.set_story(sid, status="todo", stage="todo", rounds=0, rebuilt_on_main=True, carry_feedback=(
+                "Your change was approved, but it could not be merged: main changed the same files since "
+                f"({info[:400]}). Build this story again on current main (your branch now starts from it). Reuse "
+                "what still fits; keep main's code for other stories and add this story's behaviour on top, in "
+                "this story's own files where you can.\nYour approved change, for reference:\n" + approved))
+            self.emit("protocol.normalized", actor="system", task_id=sid, data={"notes": [
+                f"{branch} could not be merged into main; the story is rebuilt once on current main"]})
+            return False
         if not ok:
             self.escalate(sid, "tech-lead", f"merge conflict merging {branch} into main", info)
             return False
         workspace.remove_worktree(self.repo, wt)
         self.set_story(sid, status="merged", stage="merged", merged_sha=info)
         self.emit("task.merged", actor="system", task_id=sid, data={"branch": branch, "sha": info})
+        return True
+
+    def _bring_main_in(self, sid: str, branch: str, wt: str) -> bool:
+        """
+        Merges main into the story's branch so the story can merge back. A clean merge is kept; on conflicts the
+        lines main already has win (-X theirs: main's shared helpers, which other stories use). When CI is red after
+        that, the story's developer gets up to two runs on the merged code to make both work (main's behaviour and
+        this story's). Kept only when CI is green; otherwise the branch goes back to how it was.
+        """
+        if not wt or not os.path.isdir(wt):
+            return False
+        before = workspace.head_sha(wt)
+        code, _ = workspace.git(["merge", "--no-edit", "-q", "main"], wt, check=False)
+        how = "clean"
+        if code != 0:
+            workspace.git(["merge", "--abort"], wt, check=False)
+            code, _ = workspace.git(["merge", "--no-edit", "-q", "-X", "theirs", "main"], wt, check=False)
+            how = "main's side on conflicting lines"
+            if code != 0:
+                workspace.git(["merge", "--abort"], wt, check=False)
+                return False
+        story = self.story_state(sid).get("story", {})
+        role = (story.get("role") or "fullstack").lower()
+        sandbox = self.sandbox_for(wt, role, sid)
+        ci = devops.run_ci(sandbox)
+        self._history(sid, {"kind": "main_merged_in", "how": how, "ci_green": ci["green"]})
+        dev = self.agent_for(role, story.get("owner"))
+        for attempt in range(1, 3):
+            if ci["green"]:
+                break
+            feedback = (f"main moved on while this story was built, and was merged into your branch ({how}). CI is "
+                        f"now red. Make both work: keep main's code for other stories (their tests must pass) and "
+                        f"bring this story's behaviour back on top of it, in this story's own files where you can.\n"
+                        + self._ci_feedback(ci, wt, story))
+            self.set_story(sid, stage="build")
+            self.runner(sid, dev, role, sandbox, branch).run(
+                self.dev_task_text(story, branch, "fix", feedback), self.story_context(story),
+                task_id=f"{sid}:merge_fix{attempt}", preload=self.preload_paths(wt))
+            workspace.commit_all(wt, f"fix({sid}): works on top of main (merge {attempt})", expected_branch=branch)
+            ci = devops.run_ci(sandbox)
+            self._history(sid, {"kind": "merge_fix", "round": attempt, "ci_green": ci["green"]})
+        if not ci["green"]:
+            workspace.git(["reset", "--hard", "-q", before], wt, check=False)
+            return False
+        self.emit("protocol.normalized", actor="system", task_id=sid,
+                  data={"notes": [f"main merged into {branch} ({how}); CI green"]})
         return True
 
     def escalate(self, sid: str, to: str, reason: str, detail: str = "") -> None:
@@ -665,14 +992,110 @@ class BuildLoop:
         ]
         if os.path.exists(os.path.join(self.repo or "", "src", "schema.sql")) or \
                 self.story_state(story["id"]).get("engine_base"):
-            lines.insert(5, "A working base already exists (generated by the engine, tests green): src/server.py "
-                            "(register endpoints with @route, errors with problem()), src/db.py (connect()), "
-                            "src/migrate.py (applies src/schema.sql, the approved docs/schema.md: never copy tables "
-                            "by hand), src/static/ (index.html, app.js), tests/test_skeleton.py. Extend these files; "
-                            "do not rewrite or re-create them.")
-        if feedback:
-            lines += ["", "# FEEDBACK TO ADDRESS (from CI / Tech Lead / QA / Judge)", feedback]
-        return "\n".join(lines)
+            if os.path.isfile(os.path.join(self.repo or "", "src", "web.py")):
+                lines.insert(5, "A working base already exists (generated by the engine, tests green). Layout: one "
+                                "module per feature. Put this story's endpoints in a NEW file src/routes/<feature>.py "
+                                "(from src.web import route, problem, require, page_args, rows, bearer_token; from "
+                                "src import db; it is loaded automatically). Every table of docs/schema.md already "
+                                "exists (src/schema.sql); only a table or column the schema lacks goes in a new "
+                                "src/migrations/NNN_<name>.sql. Pages go in src/static/. Tests go in a NEW file "
+                                "tests/test_<story>.py. Do not edit src/server.py, src/migrate.py or src/schema.sql, "
+                                "and do not read them: src/web.py shows everything you need.")
+                digest = schema_digest(os.path.join(self.repo or "", "src"))
+                if digest:
+                    lines.insert(6, "Tables (name: columns), all created already:\n" + digest)
+            else:
+                lines.insert(5, "A working base already exists (generated by the engine, tests green): src/server.py "
+                                "(register endpoints with @route, errors with problem()), src/db.py (connect()), "
+                                "src/migrate.py (applies src/schema.sql, the approved docs/schema.md: never copy tables "
+                                "by hand), src/static/ (index.html, app.js), tests/test_skeleton.py. Extend these files; "
+                                "do not rewrite or re-create them.")
+        guide = (self.story_state(story["id"]).get("skills") or {}).get("guide", "") if self.state else ""
+        return developer_task("\n".join(lines), guide, feedback)
+
+    def apply_skills(self, story: Dict[str, Any], wt: str, branch: str, role: str) -> Dict[str, Any]:
+        """
+        Skill library (Python stack, feature-module layout): the engine writes what proven skills cover (the story's
+        API endpoints from the contract, auth, pages, health, Docker ...) before any developer run, then runs the
+        tests. Green: committed; a story the skills cover completely goes to CI and review with no developer run.
+        Red: the files are removed and the developer builds as before. Returns the plan summary (also kept in the
+        story's state as "skills").
+        """
+        sid = story["id"]
+        st = self.story_state(sid)
+        if st.get("skills") is not None or self.allow.get("stack", "python") != "python" \
+                or not os.path.isfile(os.path.join(wt, "src", "web.py")):
+            return st.get("skills") or {}
+        try:
+            import skill_library as sl
+        except ImportError:
+            from engine import skill_library as sl
+        summary: Dict[str, Any] = {"applied": {}, "complete": False, "guide": "", "notes": []}
+        try:
+            plan = sl.plan_story(story, wt, self.items, pdir=self.pdir)
+            applied = sl.apply_plan(plan, wt, self.pdir, story=story)
+            summary.update(notes=(plan.get("contract") or {}).get("notes", []), planned=plan["apply"],
+                           guided=plan["guide"])
+            if applied["written"]:
+                ci = devops.run_ci(self.sandbox_for(wt, role, sid))
+                library = sl.load_library()
+                acceptance = [rel for skill_id, files in applied["by_skill"].items() for rel in files
+                              if rel in ((library.get(skill_id) and library[skill_id].m.get("acceptance_tests")) or [])]
+                failing = self._ci_failing(ci)
+                only_acceptance = bool(acceptance) and bool(failing) and all(
+                    any(f.split("(")[-1].rstrip(")").startswith(a[:-3].replace("/", ".")) for a in acceptance)
+                    for f in failing)
+                if only_acceptance:
+                    # The skills' code works; only their acceptance tests fail, which is the story's job to fix
+                    # (pages that do not work together yet, say): keep everything and leave those tests to the dev.
+                    sha = workspace.commit_all(wt, f"feat({sid}): skills {', '.join(applied['by_skill'])} applied by "
+                                                   f"the engine; acceptance tests to make pass: {', '.join(acceptance)}",
+                                               expected_branch=branch)
+                    summary.update(applied=applied["by_skill"], complete=False, commit=sha, acceptance_tests=acceptance)
+                    for skill_id, files in applied["by_skill"].items():
+                        sl.record_use(self.session_id, sid, skill_id, "apply", files, False, db_path=self.db_path)
+                elif ci["green"]:
+                    sha = workspace.commit_all(wt, f"feat({sid}): skills {', '.join(applied['by_skill'])} applied by "
+                                                   f"the engine (no model calls)", expected_branch=branch)
+                    summary.update(applied=applied["by_skill"], complete=bool(plan["complete"]), commit=sha)
+                    for skill_id, files in applied["by_skill"].items():
+                        sl.record_use(self.session_id, sid, skill_id, "apply", files, bool(plan["complete"]),
+                                      db_path=self.db_path)
+                else:
+                    # The skills' code does not fit this app (for example it already has its own auth module), but
+                    # their acceptance tests only speak HTTP: they stay, so the story cannot pass without the
+                    # behaviour working end to end (a sign-in whose sign-up and login never worked together did).
+                    library = sl.load_library()
+                    keep = [rel for skill_id, files in applied["by_skill"].items()
+                            for rel in files if rel in (library.get(skill_id) and
+                                                        library[skill_id].m.get("acceptance_tests") or [])]
+                    for rel in applied["written"]:
+                        if rel in keep:
+                            continue
+                        try:
+                            os.remove(os.path.join(wt, rel))
+                        except OSError:
+                            pass
+                    summary["notes"].append("skills were not applied: their tests failed here (%s)" % ci.get("reason", ""))
+                    if keep:
+                        sha = workspace.commit_all(wt, f"test({sid}): acceptance tests from the skill library "
+                                                       f"({', '.join(keep)})", expected_branch=branch)
+                        summary.update(acceptance_tests=keep, commit=sha)
+            summary["guide"] = sl.guide_text(plan, applied if summary["applied"] else {"written": [], "by_skill": {}})
+            if summary.get("acceptance_tests"):
+                summary["guide"] += ("\n\nACCEPTANCE TESTS (must pass, do not edit or delete them): " +
+                                     ", ".join(summary["acceptance_tests"]) + ". They call the HTTP API only; make "
+                                     "this app's own code satisfy them.")
+        except Exception as e:  # the library must never stop a build: the developer builds as before
+            summary["notes"].append(f"skill library error: {e}")
+        st["skills"] = summary
+        st["skill_complete"] = bool(summary["complete"])
+        self.save_state()
+        self.emit("skills.applied", actor="system", task_id=sid,
+                  data={"skills": list(summary["applied"]), "complete": summary["complete"],
+                        "guide": summary.get("guided", []), "notes": summary["notes"][:5]})
+        self._history(sid, {"kind": "skills", "applied": list(summary["applied"]), "complete": summary["complete"]})
+        return summary
 
     def dev_cycle(self, story: Dict[str, Any], dev: Dict[str, Any], branch: str, base: str,
                   purpose: str, feedback: str) -> Dict[str, Any]:
@@ -683,19 +1106,30 @@ class BuildLoop:
         wt = workspace.create_worktree(self.repo, branch, base=base)
         context = self.story_context(story)
         last_feedback = feedback
+        tech_lead_answers = 0
+        stuck_sig, stuck_rounds, diagnoses = None, 0, 0
         for round_no in range(1, self.max_rounds + 1):
             sandbox = self.sandbox_for(wt, role, sid)
             resume_review = round_no == 1 and purpose == "build" and self.story_state(sid).pop("resume_review", False)
-            if round_no == 1 and purpose == "build" and (self.story_state(sid).get("engine_base") or resume_review) \
+            if round_no == 1 and purpose == "build" and not resume_review and not self.story_state(sid).get("engine_base"):
+                self.apply_skills(story, wt, branch, role)
+            # The developer always builds the story: skills only give it a head start (SKILLS_SKIP_DEVELOPER off).
+            skill_complete = SKILLS_SKIP_DEVELOPER and round_no == 1 and purpose == "build" \
+                and self.story_state(sid).get("skill_complete")
+            if round_no == 1 and purpose == "build" and (self.story_state(sid).get("engine_base") or resume_review
+                                                         or skill_complete) \
                     and workspace.changed_files(wt, base=base):
                 # The engine wrote this story's code, or a developer finished it before a restart: straight to CI
                 # and the Tech Lead, no developer run.
-                note = "resumed: the developer's code was already committed" if resume_review else self.SCAFFOLD_MESSAGE
+                note = ("resumed: the developer's code was already committed" if resume_review else
+                        "built from the skill library (no model calls)" if skill_complete else self.SCAFFOLD_MESSAGE)
                 self.emit("task.handoff", actor="system", task_id=sid,
                           data={"to": "ci", "commit": workspace.head_sha(wt), "run_status": "done", "rounds": 0,
                                 "note": note})
-                self._history(sid, {"kind": "resumed_review" if resume_review else "engine_base", "round": round_no,
+                self._history(sid, {"kind": "resumed_review" if resume_review else
+                                    "skill_build" if skill_complete else "engine_base", "round": round_no,
                                     "commit": workspace.head_sha(wt)})
+                self._revert_contract_edits(sid, wt, base, branch)
                 ci = devops.run_ci(sandbox)
                 if self._ci_round(sid, round_no, ci):
                     review = self._review_round(story, sid, wt, ci)
@@ -708,8 +1142,9 @@ class BuildLoop:
                                 "ci": ci, "review": review}
                     last_feedback = self._review_feedback(review)
                 else:
-                    last_feedback = devops.ci_feedback(ci, wt)
+                    last_feedback = self._ci_feedback(ci, wt, story)
                 continue
+            answer_note = ""
             rounds_total = self.story_state(sid).get("rounds", 0) + 1
             self.set_story(sid, stage="build", rounds=rounds_total)
             run = self.runner(sid, dev, role, sandbox, branch).run(
@@ -723,8 +1158,18 @@ class BuildLoop:
             self._history(sid, {"kind": "dev_run", "round": round_no, "purpose": purpose, "status": run.status,
                                 "commit": sha, "tool_calls": len(run.tool_log), "error": run.error})
             if run.envelope.get("status") == "needs_input" and run.envelope.get("questions"):
-                return {"approved": False, "escalate_to": "client", "wt": wt, "branch": branch,
-                        "reason": "developer needs client input", "last_feedback": json.dumps(run.envelope["questions"])}
+                questions = run.envelope["questions"]
+                answer = self.tech_lead_answer(story, wt, questions) if tech_lead_answers < 4 else None
+                if answer is None:
+                    return {"approved": False, "escalate_to": "client", "wt": wt, "branch": branch,
+                            "reason": "developer needs client input", "last_feedback": json.dumps(questions)}
+                tech_lead_answers += 1
+                answer_note = (f"You asked: {json.dumps(questions)[:1500]}\nThe Tech Lead answered (follow it, do "
+                               f"not ask again):\n{answer}")
+                last_feedback = answer_note
+                if not workspace.changed_files(wt, base=base):
+                    continue
+                # The code so far still goes through CI (and the engine's repairs), so the next run sees both.
             if not workspace.changed_files(wt, base=base):
                 if "token cap" in (run.error or ""):
                     # The same cap would stop every retry the same way: say so instead of "not approved".
@@ -736,9 +1181,71 @@ class BuildLoop:
                                  f"'{run.status}' ({run.error or 'no error'}). Write the code and tests with write_file.")
                 continue
 
+            reverted = self._revert_contract_edits(sid, wt, base, branch)
+            kept = self._restore_acceptance_tests(sid, wt, branch)
+            if kept:
+                reverted = ((reverted + "\n") if reverted else "") + kept
             ci = devops.run_ci(sandbox)
+            restored = ""
+            if not ci["green"]:
+                healed = self._restore_files_that_broke_other_stories(sid, wt, base, branch, sandbox, ci)
+                if healed:
+                    ci, restored = healed
+                if not ci["green"]:
+                    shared = self._restore_shared_files_that_broke_other_stories(sid, wt, base, branch, sandbox, ci)
+                    if shared:
+                        ci = shared[0]
+                        restored = ((restored + "\n") if restored else "") + shared[1]
             if not self._ci_round(sid, round_no, ci):
-                last_feedback = devops.ci_feedback(ci, wt)
+                last_feedback = (answer_note + "\n\n" if answer_note else "") + self._ci_feedback(ci, wt, story)
+                mocked = self._tests_mocking_the_database(wt, base)
+                # This story's own new test files that mock the database (no longer allowed to be written) are
+                # removed: they fail on canned results, not on the app.
+                removed = [m for m in mocked if not self._file_owner(m) and os.path.isfile(os.path.join(wt, m))]
+                for m in removed:
+                    os.remove(os.path.join(wt, m))
+                if removed:
+                    workspace.commit_all(wt, f"chore({sid}): remove tests that mock the database",
+                                         expected_branch=branch)
+                    self._history(sid, {"kind": "mock_tests_removed", "files": removed})
+                if mocked:
+                    last_feedback += ("\nThese tests mock the database (" + ", ".join(mocked) + ")"
+                                      + (" and were removed" if removed else "") + ": canned results break as soon "
+                                      "as the code runs its queries differently. Write the test with the harness: "
+                                      "class X(AppTestCase) from tests.apptest (there is no self.app), rows via "
+                                      "self.make(table, ...), token = self.token(), self.call(method, path, "
+                                      "token=token), then assert on the response.")
+                dups = self._duplicate_routes(wt, base)
+                if dups:
+                    last_feedback += "\nThese routes are already served by another file; your registration replaces " \
+                                     "that endpoint: " + "; ".join(f"{f} registers {m} {p} (already in {o})"
+                                                                    for f, m, p, o in dups[:6])
+                for note in (reverted, restored):
+                    if note:
+                        last_feedback += f"\n{note}"
+                # The same tests failing the same way again: the developer cannot see the cause. The Tech Lead reads
+                # the code and the failing test and names the exact change (at most twice per attempt).
+                first_error = next((st.get("first_error") for st in ci.get("steps", []) if st.get("first_error")), "")
+                # Same failure = same failing tests and the same assertion lines; numbers (ports, temp paths,
+                # timings) change on every run and are ignored.
+                asserts = [re.sub(r"\d+", "#", ln.strip()) for ln in first_error.splitlines()
+                           if re.match(r"\s*(AssertionError|\w+Error|FAIL:|ERROR:)", ln)]
+                sig = (tuple(sorted(self._ci_failing(ci))), tuple(asserts[:6]))
+                stuck_rounds = stuck_rounds + 1 if sig == stuck_sig else 1
+                stuck_sig = sig
+                if stuck_rounds >= 2 and diagnoses < 2:
+                    diagnoses += 1
+                    changed = [p for p in workspace.changed_files(wt, base=base) if p.startswith(("src/", "tests/"))]
+                    diagnosis = self.tech_lead_answer(story, wt, (
+                        "Diagnose, do not redesign: the same test has failed the same way for %d rounds and the "
+                        "developer cannot find why. Read the failing test and the code it calls (files this story "
+                        "changed: %s), follow the data step by step through that code (what is written, then how it "
+                        "is read back), find the exact line(s) that make this assertion fail, and give the exact "
+                        "change.\n\nFailure:\n%s" % (stuck_rounds, ", ".join(changed[:12]), first_error[:2500])))
+                    self._history(sid, {"kind": "stuck_diagnosis", "rounds": stuck_rounds, "answered": bool(diagnosis)})
+                    if diagnosis:
+                        last_feedback = ("Tech Lead diagnosis of the failure that repeated %d rounds (apply it "
+                                         "exactly):\n%s\n\n%s" % (stuck_rounds, diagnosis, last_feedback))
                 continue  # red code is never reviewed; output goes back to the dev
 
             review = self._review_round(story, sid, wt, ci)
@@ -748,9 +1255,417 @@ class BuildLoop:
             if review["decision"] == "approve":
                 return {"approved": True, "wt": wt, "branch": branch, "diff": workspace.diff_against(wt), "ci": ci,
                         "review": review}
-            last_feedback = self._review_feedback(review)
+            last_feedback = (answer_note + "\n\n" if answer_note else "") + self._review_feedback(review)
         return {"approved": False, "escalate_to": "architect", "wt": wt, "branch": branch,
                 "reason": f"not approved after {self.max_rounds} rounds", "last_feedback": last_feedback}
+
+    def tech_lead_answer(self, story: Dict[str, Any], wt: str, questions: Any) -> Optional[str]:
+        """
+        The Tech Lead's answer to a developer's question, or None when the question is a product decision only the
+        client can make (or no answer came). How to build or test something is the team's call, not the client's.
+        """
+        sid = story["id"]
+        tl = self.agent_for("tech-lead", "tech-lead-1")
+        sandbox = Sandbox(wt, "tech-lead", {}, log_dir=os.path.join(self.log_root, sid), write_scope=[])
+        task = "\n".join([
+            f"The developer building story {sid}: {story.get('title', '')} asks:",
+            json.dumps(questions)[:3000],
+            "Answer as the Tech Lead. How to build, structure or test something is your decision: decide it, using the "
+            "acceptance criteria, docs/openapi.yaml, docs/schema.md and the ADRs. Give concrete steps (files, functions, "
+            "what the tests assert). Do not add endpoints or tables the contract does not have; behaviour that only "
+            "the browser can see (offline, rendering) is done in the page's JavaScript and tested on the served page.",
+            "Only when the answer changes WHAT the product does for its users and the docs do not settle it, set "
+            "client_decision to true.",
+            'Finish with {"final": {"status": "done", "answer": "...", "client_decision": false}}.',
+        ])
+        try:
+            result = self.runner(sid, tl, "tech-lead", sandbox, None).run(task, self.story_context(story, 8000),
+                                                                           task_id=f"{sid}:answer")
+        except Exception as exc:
+            logger.warning("Tech Lead could not answer %s: %s", sid, exc)
+            return None
+        env = result.envelope or {}
+        answer = str(env.get("answer") or "").strip()
+        self._history(sid, {"kind": "tech_lead_answer", "client_decision": bool(env.get("client_decision")),
+                            "answered": bool(answer)})
+        if result.status != "done" or not answer or env.get("client_decision"):
+            return None
+        self.emit("protocol.normalized", actor=tl["agent_id"], task_id=sid,
+                  data={"notes": [f"Tech Lead answered the developer: {answer[:300]}"]})
+        return answer[:4000]
+
+    def _restore_acceptance_tests(self, sid: str, wt: str, branch: str) -> str:
+        """The skill library's acceptance tests are the definition of done for a pack: a developer who edits one
+        (to make it pass, or because a reviewer misread it) gets it back before CI, so CI always measures the real
+        bar. Returns a note for the developer ("" when nothing was restored)."""
+        skills = ((getattr(self, "state", None) or {}).get("stories", {}).get(sid) or {}).get("skills") or {}
+        if not (skills.get("acceptance_tests") and skills.get("commit")):
+            return ""
+        restored = []
+        for path in skills["acceptance_tests"]:
+            code, then = workspace.git(["show", "%s:%s" % (skills["commit"], path)], wt, check=False)
+            if code != 0:
+                continue
+            full = os.path.join(wt, path)
+            now = None
+            if os.path.isfile(full):
+                with open(full, encoding="utf-8", errors="ignore") as f:
+                    now = f.read()
+            if now is None or now.strip() != then.strip():
+                workspace.git(["checkout", skills["commit"], "--", path], wt, check=False)
+                restored.append(path)
+        if not restored:
+            return ""
+        workspace.commit_all(wt, f"chore({sid}): restore acceptance tests {', '.join(restored)}",
+                             expected_branch=branch)
+        self._history(sid, {"kind": "restored_acceptance_tests", "files": restored})
+        return (f"The engine restored {', '.join(restored)}: it is the skill library's acceptance test and may not "
+                f"be edited. Change the app's code until it passes, whatever a reviewer said about the test.")
+
+    def _revert_contract_edits(self, sid: str, wt: str, base: str, branch: str) -> str:
+        """
+        Developers may not change the API contract, schema or ADRs, and they cannot write those files either, so a
+        change there (from any source) could never be reverted and the story deadlocked in review. The engine puts
+        the files back as they are on the base and logs the proposed change for the Architect. Returns a note for the
+        developer ("" when nothing was reverted).
+        """
+        paths = [p for p in workspace.changed_files(wt, base=base) if p.startswith(CONTRACT_FILES)]
+        if not paths:
+            return ""
+        _, merge_base = workspace.git(["merge-base", base, "HEAD"], wt, check=False)
+        merge_base = merge_base.strip() or base
+        _, proposed = workspace.git(["diff", merge_base, "--"] + paths, wt, check=False)
+        for path in paths:
+            code, _ = workspace.git(["cat-file", "-e", f"{merge_base}:{path}"], wt, check=False)
+            if code == 0:
+                workspace.git(["checkout", merge_base, "--", path], wt, check=False)
+            else:
+                full = os.path.join(wt, path)
+                if os.path.isfile(full):
+                    os.remove(full)
+        workspace.commit_all(wt, f"chore({sid}): contract files restored (the Architect owns them)",
+                             expected_branch=branch)
+        with self._state_lock:
+            self.state.setdefault("contract_gaps", []).append(
+                {"story": sid, "gaps": [f"proposed change to {', '.join(paths)}:\n{proposed[:3000]}"], "at": _now()})
+            self.save_state()
+        self._history(sid, {"kind": "contract_restored", "paths": paths})
+        self.emit("protocol.normalized", actor="system", task_id=sid, data={"notes": [
+            f"contract files restored on {branch}: {', '.join(paths)}; proposed change logged for the Architect"]})
+        return (f"The engine restored {', '.join(paths)} (developers do not change the contract; your proposal is "
+                f"logged for the Architect). Build against the contract as it is; do not edit those files again.")
+
+    @staticmethod
+    def _ci_failing(ci: Dict[str, Any]) -> List[str]:
+        return [f for st in ci.get("steps", []) for f in (st.get("failing_tests") or [])]
+
+    def _test_owner(self, wt: str, failing_test: str) -> str:
+        """The story that wrote the test file of a failing test ("tests.test_x.Class.test_y" -> owner of tests/test_x.py)."""
+        m = re.search(r"\(([\w.]+)\)", failing_test)
+        parts = (m.group(1) if m else failing_test.split(" ")[0]).split(".")
+        for i in range(len(parts), 0, -1):
+            rel = "/".join(parts[:i]) + ".py"
+            if os.path.isfile(os.path.join(wt, rel)):
+                return self._file_owner(rel)
+        return ""
+
+    @staticmethod
+    def _routes_in(text: str) -> List[Tuple[str, str]]:
+        """(METHOD, path with parameters normalised) registered in a route module."""
+        found = []
+        for m in ROUTE_CALL_RE.finditer(text):
+            a, b = m.group(1), m.group(2)
+            method, path = (a, b) if a.upper() in HTTP_METHODS else (b or "GET", a)
+            path = re.sub(r"<(?:\w+:)?\w+>|\{\w+\}", "{}", path)
+            found.append((method.upper(), path))
+        return found
+
+    @staticmethod
+    def _tests_mocking_the_database(wt: str, base: str) -> List[str]:
+        """This branch's test files that replace the database with mocks (fragile: canned query results)."""
+        out = []
+        for path in workspace.changed_files(wt, base=base):
+            full = os.path.join(wt, path)
+            if not (path.startswith("tests/test_") and path.endswith(".py") and os.path.isfile(full)):
+                continue
+            with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                text = f.read()
+            if re.search(r"mock_conn|execute\.side_effect|patch\(\s*['\"]src\.(db|routes\.\w+\.db)\.connect", text):
+                out.append(path)
+        return out
+
+    def _dropped_page_calls(self, wt: str, base: str) -> List[Tuple[str, str]]:
+        """(page, api path) for each API a page called on the base that no page or script calls any more: a page
+        rewrite that drops a feature (the sign-up form) leaves the API and its tests green while visitors lose it."""
+        api = re.compile(r"""['"`](/api/[A-Za-z0-9_/.{}$-]+)""")
+        code, out = workspace.git(["diff", "--name-status", base + "...HEAD", "--", "src/static"], wt, check=False)
+        if code != 0:
+            return []
+        static = os.path.join(wt, "src", "static")
+        now = ""
+        if os.path.isdir(static):
+            for name in os.listdir(static):
+                if name.endswith((".html", ".js")):
+                    with open(os.path.join(static, name), encoding="utf-8", errors="ignore") as f:
+                        now += f.read() + "\n"
+        out_l = []
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2 or parts[0][:1] not in ("M", "D") or not parts[-1].endswith((".html", ".js")):
+                continue
+            path = parts[-1]
+            _, old = workspace.git(["show", "%s:%s" % (base, path)], wt, check=False)
+            for p in sorted(set(api.findall(old or ""))):
+                stem = p.split("$")[0].split("{")[0].rstrip("/")
+                if stem and stem not in now:
+                    out_l.append((path, p))
+        return out_l
+
+    def _unwritten_table_reads(self, wt: str, base: str) -> List[Tuple[str, str]]:
+        """(file, table) for each table this branch's new src code reads (FROM/JOIN) that no app code writes
+        (INSERT/REPLACE INTO). A read of a table nothing fills always finds nothing: a lookup against a leftover
+        session table locks every signed-in user out while the tests, which fake their own rows, stay green."""
+        code, out = workspace.git(["diff", "-U0", base + "...HEAD", "--", "src"], wt, check=False)
+        if code != 0:
+            return []
+        reads, removed, cur = [], {}, None
+        for line in out.splitlines():
+            if line.startswith("+++ ") or line.startswith("--- "):
+                if line.startswith("+++ "):
+                    cur = line[6:] if line.startswith("+++ b/") else None
+                continue
+            if not cur or not cur.endswith(".py") or line[:1] not in ("+", "-"):
+                continue
+            for t in re.findall(r"\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)", line):
+                if t.lower() in ("sqlite_master", "select", "pragma_table_info"):
+                    continue
+                if line[0] == "+":
+                    reads.append((cur, t))
+                else:
+                    removed.setdefault(cur, set()).add(t.lower())
+        # Only a swap counts: the same file stopped reading a table the app writes and started reading one it does
+        # not. Tables filled by seed data or generic helpers are read without a literal INSERT, so a bare unwritten
+        # read is not evidence of a bug.
+        reads = [(f, t) for f, t in reads if removed.get(f) and t.lower() not in removed[f]]
+        if not reads:
+            return []
+        written = set()
+        src = os.path.join(wt, "src")
+        for root, dirs, files in os.walk(src):
+            dirs[:] = [d for d in dirs if d not in ("migrations", "__pycache__", "static")]
+            for name in files:
+                if not name.endswith(".py"):
+                    continue
+                try:
+                    with open(os.path.join(root, name), encoding="utf-8", errors="ignore") as f:
+                        text = f.read()
+                except OSError:
+                    continue
+                for t in re.findall(r"\b(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO\s+([A-Za-z_][A-Za-z0-9_]*)", text, re.I):
+                    written.add(t.lower())
+        seen, outl = set(), []
+        for f, t in reads:
+            if t.lower() not in written and (removed.get(f, set()) & written) and (f, t) not in seen:
+                seen.add((f, t))
+                outl.append((f, t))
+        return outl
+
+    def _duplicate_routes(self, wt: str, base: str) -> List[Tuple[str, str, str, str]]:
+        """(file, method, path, other file) for each route this branch registers that another file already served on
+        the base. The later registration wins, so the other story's endpoint is replaced without a word."""
+        _, merge_base = workspace.git(["merge-base", base, "HEAD"], wt, check=False)
+        merge_base = merge_base.strip() or base
+        _, listing = workspace.git(["ls-tree", "-r", "--name-only", merge_base, "src/"], wt, check=False)
+        served: Dict[Tuple[str, str], List[str]] = {}
+        for path in listing.splitlines():
+            if path.endswith(".py"):
+                _, text = workspace.git(["show", f"{merge_base}:{path}"], wt, check=False)
+                for r in self._routes_in(text):
+                    served.setdefault(r, []).append(path)
+        dups = []
+        for path in workspace.changed_files(wt, base=base):
+            full = os.path.join(wt, path)
+            if not (path.startswith("src/") and path.endswith(".py") and os.path.isfile(full)):
+                continue
+            with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                for r in self._routes_in(f.read()):
+                    others = served.get(r, [])
+                    if others and path not in others:  # new on this branch, and someone else serves it
+                        dups.append((path, r[0], r[1], others[0]))
+        return dups
+
+    def _restore_files_that_broke_other_stories(self, sid: str, wt: str, base: str, branch: str, sandbox: Sandbox,
+                                                ci: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], str]]:
+        """
+        CI is red on other stories' tests and this branch edited those stories' source files: the edit broke code
+        another story relies on. The engine restores those files from the base and runs CI again; the restore is
+        kept when it removes failures without adding any. Returns (new CI result, note) or None.
+        """
+        failing = self._ci_failing(ci)
+        owners = {o for o in (self._test_owner(wt, f) for f in failing) if o and o != sid}
+        if not owners:
+            return None
+        # Their source files, and their tests this branch edited (an edited test would hide the break).
+        files = [p for p in workspace.changed_files(wt, base=base)
+                 if p.startswith(("src/", "tests/")) and self._file_owner(p) in owners]
+        # A route of a broken story registered again elsewhere takes that endpoint over: another story's file that
+        # gained it is restored; a new file that only re-registers such routes is removed.
+        dups = [d for d in self._duplicate_routes(wt, base) if self._file_owner(d[3]) in owners]
+        takeover = []
+        for f in sorted({d[0] for d in dups}):
+            owner = self._file_owner(f)
+            if owner and owner != sid:
+                if f not in files:
+                    files.append(f)
+            elif not owner:
+                with open(os.path.join(wt, f), "r", encoding="utf-8", errors="ignore") as fh:
+                    mine = set(self._routes_in(fh.read()))
+                if mine and mine <= {(m, p) for ff, m, p, _ in dups if ff == f}:
+                    takeover.append(f)
+        if not files and not takeover:
+            return None
+        _, merge_base = workspace.git(["merge-base", base, "HEAD"], wt, check=False)
+        merge_base = merge_base.strip() or base
+        for path in files:
+            workspace.git(["checkout", merge_base, "--", path], wt, check=False)
+        for path in takeover:
+            os.remove(os.path.join(wt, path))
+        files = files + takeover
+        workspace.commit_all(wt, f"chore({sid}): restore {', '.join(files)} (other stories' tests broke)",
+                             expected_branch=branch)
+        again = devops.run_ci(sandbox)
+        after = set(self._ci_failing(again))
+        if again["green"] or (after < set(failing) and not (after - set(failing))):
+            self._history(sid, {"kind": "restored_other_stories_files", "files": files, "owners": sorted(owners),
+                                "ci_green": again["green"]})
+            self.emit("protocol.normalized", actor="system", task_id=sid, data={"notes": [
+                f"restored {', '.join(files)}: the change broke tests of {', '.join(sorted(owners))}"]})
+            return again, (f"The engine restored {', '.join(files)} from main: your change to them broke tests of "
+                           f"{', '.join(sorted(owners))}. Build this story without changing how those endpoints "
+                           f"behave (add new code in this story's own files instead).")
+        workspace.git(["reset", "--hard", "-q", "HEAD~1"], wt, check=False)
+        return None
+
+    def _restore_shared_files_that_broke_other_stories(self, sid: str, wt: str, base: str, branch: str,
+                                                       sandbox: Sandbox, ci: Dict[str, Any]
+                                                       ) -> Optional[Tuple[Dict[str, Any], str]]:
+        """
+        Other stories' tests fail and this branch changed shared code a different story wrote (src/auth.py,
+        src/db.py ...): the stories that only use it break although the file is not theirs, so the restore above does
+        not see it. Each such file is restored on its own (the story may have to change some of them, such as a route
+        file it fixes) and the restore is kept when it removes failures without adding any.
+        """
+        failing = set(self._ci_failing(ci))
+        owners = {o for o in (self._test_owner(wt, f) for f in failing) if o and o != sid}
+        if not owners:
+            return None
+        candidates = [p for p in workspace.changed_files(wt, base=base)
+                      if p.startswith("src/") and p.endswith(".py") and self._file_owner(p) not in ("", sid)]
+        _, merge_base = workspace.git(["merge-base", base, "HEAD"], wt, check=False)
+        merge_base = merge_base.strip() or base
+        kept, result = [], None
+        for path in candidates[:4]:
+            code, _ = workspace.git(["cat-file", "-e", "%s:%s" % (merge_base, path)], wt, check=False)
+            if code != 0:
+                continue
+            workspace.git(["checkout", merge_base, "--", path], wt, check=False)
+            workspace.commit_all(wt, f"chore({sid}): restore {path} (other stories' tests broke)", expected_branch=branch)
+            again = devops.run_ci(sandbox)
+            after = set(self._ci_failing(again))
+            if again["green"] or (after < failing and not (after - failing)):
+                kept.append(path)
+                failing, result = after, again
+                if again["green"]:
+                    break
+            else:
+                workspace.git(["reset", "--hard", "-q", "HEAD~1"], wt, check=False)
+        if not kept:
+            return None
+        self._history(sid, {"kind": "restored_shared_files", "files": kept, "owners": sorted(owners),
+                            "ci_green": bool(result["green"])})
+        self.emit("protocol.normalized", actor="system", task_id=sid, data={"notes": [
+            f"restored {', '.join(kept)}: the change broke tests of {', '.join(sorted(owners))}"]})
+        return result, (f"The engine restored {', '.join(kept)} from main: your change to that shared code broke "
+                        f"tests of {', '.join(sorted(owners))}. Keep how it works for them; put what this story "
+                        f"needs in this story's own code, or add to the shared file without changing what exists.")
+
+    def _missing_story_routes(self, story: Optional[Dict[str, Any]], wt: str) -> List[Tuple[str, str, str]]:
+        """(api id, METHOD, path) for each contract endpoint this story owns (refs.api) that no file in src/ registers.
+        A developer that builds endpoints under other paths instead fails the story's tests with 404 round after
+        round without ever being told which path the contract wants."""
+        apis = ((story or {}).get("refs") or {}).get("api") or []
+        if not apis:
+            return []
+        try:
+            try:
+                import skill_library as sl
+            except ImportError:
+                from engine import skill_library as sl
+            spec = sl.load_openapi(wt)
+        except Exception:
+            return []
+        served = set()
+        for folder, _dirs, files in os.walk(os.path.join(wt, "src")):
+            for fn in files:
+                if fn.endswith(".py"):
+                    with open(os.path.join(folder, fn), "r", encoding="utf-8", errors="ignore") as f:
+                        served.update(self._routes_in(f.read()))
+        missing = []
+        for api in apis:
+            op = sl.find_operation(spec, api)
+            if not op:
+                continue
+            key = (op["method"], re.sub(r"\{\w+\}", "{}", op["path"]))
+            if key not in served:
+                missing.append((api, op["method"], op["path"]))
+        return missing
+
+    PAGE_TOKEN_RE = re.compile(r"""self\.call\(\s*["']GET["']\s*,\s*["'](/(?!api/)[^"']*)["'][^)]*\btoken\s*=""")
+    PAGE_TOKEN_NOTE = "a browser opening a page never sends the bearer token (only the page's own fetch() calls do), so the page cannot change on the server by login; test the page's HTML (its default link and the script's other target) and test signed-in data through the /api/ endpoints"
+
+    def _page_token_tests(self, wt: str) -> List[Tuple[str, str]]:
+        """(test file, page) for this branch's tests that open a web page with a login token: no browser does
+        that, so a test like it makes the developer render pages per user on the server, which never works."""
+        found = []
+        for path in workspace.changed_files(wt):
+            if not (path.startswith("tests/test_") and path.endswith(".py")):
+                continue
+            try:
+                with open(os.path.join(wt, path), "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for page in self.PAGE_TOKEN_RE.findall(text):
+                found.append((path, page))
+        return found
+
+    def _ci_feedback(self, ci: Dict[str, Any], wt: str, story: Optional[Dict[str, Any]] = None) -> str:
+        """CI's failure output, plus the known fixes that match it (internal skill ci-fix-recipes), plus the
+        contract endpoints this story owns that nothing registers yet."""
+        text = devops.ci_feedback(ci, wt)
+        missing = self._missing_story_routes(story, wt)
+        if missing:
+            text += ("\n\nThis story's contract endpoints are not registered by any file in src/ (build exactly "
+                     "these; other paths do not count, and the story's tests call these):\n" +
+                     "\n".join("- %s: %s %s (docs/openapi.yaml)" % m for m in missing))
+        try:
+            try:
+                import skill_library as sl
+            except ImportError:
+                from engine import skill_library as sl
+            fixes = sl.ci_recipes(text + "\n" + json.dumps(ci.get("steps", []), default=str)[:20000])
+        except Exception:
+            fixes = []
+        if fixes:
+            text += "\n\nKnown fixes for this failure (skill ci-fix-recipes):\n" + "\n".join("- " + f for f in fixes)
+        try:
+            pages = self._page_token_tests(wt)
+        except Exception:
+            pages = []
+        if pages:
+            text += ("\n\nUnrealistic tests: " + ", ".join("%s opens %s with a token" % p for p in pages[:4]) +
+                     ". " + self.PAGE_TOKEN_NOTE + ". Rewrite those tests; do not add a server route for the page.")
+        return text
 
     def _ci_round(self, sid: str, round_no: int, ci: Dict[str, Any]) -> bool:
         """Records one CI run; True when it is green."""
@@ -803,24 +1718,193 @@ class BuildLoop:
                 comments.append({"file": path, "line": 1, "severity": "blocker", "rule": "contract.change_needs_adr",
                                  "issue": "API contract / schema / ADR changed by a developer",
                                  "fix": "revert the change and raise it with the Architect", "source": "code"})
+        uat_text = ""
+        if story.get("source") == "uat":
+            qs = set((story.get("refs") or {}).get("q") or [])
+            qa_log = self._load_json(os.path.join(self.pdir, "qa_log.json"), []) if getattr(self, "pdir", None) else []
+            uat_text = " ".join(str(e.get("answer", "")) for e in qa_log if isinstance(e, dict) and e.get("id") in qs)
+            uat_text = (uat_text + " " + story.get("title", "")).strip() or "uat"
+        comments += self._scope_checks(story["id"], wt, uat=uat_text)
         diff = workspace.diff_against(wt)
         current_file = ""
         for line in diff.splitlines():
             if line.startswith("+++ b/"):
                 current_file = line[6:]
-            elif line.startswith("+") and SECRET_RE.search(line):
+            elif line.startswith("+") and SECRET_RE.search(line) and not current_file.startswith("tests/"):
+                # Tests need throwaway passwords and tokens; a secret is flagged in app code, not in test data.
                 comments.append({"file": current_file, "line": 1, "severity": "blocker", "rule": "security.secrets",
                                  "issue": "secret-like value committed", "fix": "read it from the environment instead",
                                  "source": "code"})
         return comments
+
+    def _scope_checks(self, sid: str, wt: str, uat: Any = False) -> List[Dict[str, Any]]:
+        """
+        A story may not delete code another story wrote, nor edit another story's tests (that hides a regression
+        instead of fixing it). A client bug report (a UAT story) is the exception for edits: it changes behaviour an
+        older test may have pinned (a page that was JSON is now HTML), so updating that test is a nit to check. New tests must use the test harness: a test on the shared .appdata database breaks
+        other runs.
+        """
+        comments: List[Dict[str, Any]] = []
+        code, out = workspace.git(["diff", "--name-status", "main...HEAD"], wt, check=False)
+        if code != 0:
+            return comments
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            status, path = parts[0][:1], parts[-1]
+            if not path.startswith(("src/", "tests/")) or status not in ("D", "M"):
+                continue
+            if status == "M" and not path.startswith("tests/"):
+                continue
+            owner = self._file_owner(path)
+            if not owner or owner == sid:
+                continue
+            # The client's report names the file to delete (a duplicate page): the deletion is what was asked for.
+            if uat and status == "D" and isinstance(uat, str) and os.path.basename(path) in uat:
+                comments.append({"file": path, "line": 1, "severity": "nit", "rule": "scope.other_story",
+                                 "issue": f"this client bug fix deletes {path} ({owner} wrote it), as the report asks",
+                                 "fix": "check nothing else still links to it", "source": "code"})
+                continue
+            if uat and status == "M" and path.startswith("tests/"):
+                comments.append({"file": path, "line": 1, "severity": "nit", "rule": "scope.other_story",
+                                 "issue": f"this client bug fix updates {path}, which {owner} wrote",
+                                 "fix": "check the edit only adapts the test to the behaviour the bug report asked for",
+                                 "source": "code"})
+                continue
+            what = "deletes" if status == "D" else "rewrites"
+            comments.append({"file": path, "line": 1, "severity": "blocker", "rule": "scope.other_story",
+                             "issue": f"this story {what} {path}, which {owner} wrote",
+                             "fix": f"restore {path} from main (git checkout main -- {path}) and change only this "
+                                    f"story's own files; a failing test of {owner} is reported, not edited away",
+                             "source": "code"})
+        # Two files registering the same endpoint: the one loaded last wins, so which code runs is an accident of
+        # file names, and a reviewer reading either file is misled.
+        try:
+            dups = self._duplicate_routes(wt, "main")
+        except Exception:
+            dups = []
+        for f, m, p, other in dups[:6]:
+            comments.append({"file": f, "line": 1, "severity": "blocker", "rule": "scope.duplicate_route",
+                             "issue": f"{f} registers {m} {p}, which {other} already serves; only one of them runs",
+                             "fix": f"keep one implementation: put the change in {other} and remove {m} {p} from {f} "
+                                    f"(delete {f} with the delete_file tool if nothing else is left in it)", "source": "code"})
+        try:
+            dropped = self._dropped_page_calls(wt, "main")
+        except Exception:
+            dropped = []
+        for f, p in dropped[:6]:
+            comments.append({"file": f, "line": 1, "severity": "blocker", "rule": "ui.dropped_feature",
+                             "issue": f"{f} no longer calls {p} and no other page does: visitors lose that feature "
+                                      f"(e.g. the sign-up form)",
+                             "fix": f"keep the part of {f} that calls {p} (see git show main:{f}); change only what "
+                                    f"the story asks", "source": "code"})
+        try:
+            unwritten = self._unwritten_table_reads(wt, "main")
+        except Exception:
+            unwritten = []
+        for f, t in unwritten[:6]:
+            comments.append({"file": f, "line": 1, "severity": "blocker", "rule": "data.unwritten_table",
+                             "issue": f"{f} now reads table {t}, which no app code ever writes; in the running app "
+                                      f"that query always finds nothing",
+                             "fix": f"read the table the app actually fills (find its INSERT INTO; for the signed-in "
+                                    f"user call the helper in src/auth.py) instead of {t}", "source": "code"})
+        skills = ((getattr(self, "state", None) or {}).get("stories", {}).get(sid) or {}).get("skills") or {}
+        if skills.get("acceptance_tests") and skills.get("commit"):
+            for path in skills["acceptance_tests"]:
+                _, then = workspace.git(["show", "%s:%s" % (skills["commit"], path)], wt, check=False)
+                full = os.path.join(wt, path)
+                now = None
+                if os.path.isfile(full):
+                    with open(full, encoding="utf-8", errors="ignore") as f:
+                        now = f.read()
+                if now is None or now.strip() != then.strip():
+                    comments.append({"file": path, "line": 1, "severity": "blocker", "rule": "scope.acceptance_test",
+                                     "issue": f"{path} is a skill-library acceptance test and was "
+                                              f"{'deleted' if now is None else 'edited'}",
+                                     "fix": f"restore it (git checkout {skills['commit'][:12]} -- {path}) and change "
+                                            f"the app's code until it passes", "source": "code"})
+        if os.path.isfile(os.path.join(wt, "tests", "apptest.py")):
+            for path in workspace.changed_files(wt):
+                if not (path.startswith("tests/test_") and path.endswith(".py")):
+                    continue
+                try:
+                    with open(os.path.join(wt, path), "r", encoding="utf-8", errors="ignore") as f:
+                        text = f.read()
+                except OSError:
+                    continue
+                for page in self.PAGE_TOKEN_RE.findall(text):
+                    comments.append({"file": path, "line": 1, "severity": "blocker", "rule": "tests.unrealistic",
+                                     "issue": "the test opens the page %s with a login token" % page,
+                                     "fix": self.PAGE_TOKEN_NOTE, "source": "code"})
+                if "db.connect(" in text and "AppTestCase" not in text and "APP_DATA_DIR" not in text:
+                    comments.append({"file": path, "line": 1, "severity": "blocker", "rule": "tests.isolation",
+                                     "issue": "the test uses the shared .appdata database (no AppTestCase)",
+                                     "fix": "subclass tests.apptest.AppTestCase: own server, own empty database; "
+                                            "use self.call(), self.token() and self.make()",
+                                     "source": "code"})
+        return comments
+
+    def _file_owner(self, path: str) -> str:
+        """The story that added a file on main, from the commit that added it ("" when unknown)."""
+        code, out = workspace.git(["log", "main", "--diff-filter=A", "--format=%s", "--", path], self.repo, check=False)
+        if code != 0:
+            return ""
+        for subject in reversed(out.splitlines()):
+            m = re.search(r"\bST-\d+\b", subject)
+            if m:
+                return m.group(0)
+        return ""
+
+    def _review_demands(self, sid: str) -> Dict[str, int]:
+        """How often each Tech Lead demand was raised as blocker/major in this story's recorded code reviews."""
+        counts: Dict[str, int] = {}
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=30)
+            try:
+                rows = conn.execute("SELECT body FROM reviews WHERE project_id = ? AND target = ? AND kind = "
+                                    "'code_review' ORDER BY id", (self.session_id, sid)).fetchall()
+            finally:
+                conn.close()
+            for (body,) in rows:
+                for c in (json.loads(body) or {}).get("comments", []):
+                    if c.get("source") == "tech-lead" and c.get("severity") in ("blocker", "major"):
+                        counts[self._demand_key(c)] = counts.get(self._demand_key(c), 0) + 1
+        except Exception:
+            pass
+        return counts
+
+    @staticmethod
+    def _demand_key(c: Dict[str, Any]) -> str:
+        """A review comment's demand, comparable across reviews (file, issue words; no numbers or quotes)."""
+        words = (str(c.get("issue", "")) + " " + str(c.get("fix", ""))).lower()
+        # Code names (tbl_session, auth_session, user_id ...) survive a reworded comment; plain words do not.
+        idents = sorted(set(re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", words)))
+        if idents:
+            return "%s|%s" % (c.get("file", ""), " ".join(idents))
+        text = re.sub(r"[^a-z_ ]+", " ", str(c.get("issue", "")).lower())
+        return "%s|%s" % (c.get("file", ""), " ".join(text.split())[:100])
 
     def tech_lead_review(self, story: Dict[str, Any], wt: str, ci: Dict[str, Any]) -> Dict[str, Any]:
         sid = story["id"]
         tl = self.agent_for("tech-lead", "tech-lead-1")
         sandbox = Sandbox(wt, "tech-lead", {}, log_dir=os.path.join(self.log_root, sid), write_scope=[])
         diff = _without_generated_files(workspace.diff_against(wt, max_chars=60000))[:24000]
+        earlier = [h for h in self.story_state(sid).get("history", []) if h.get("kind") == "review" and h.get("model")]
+        re_review = bool(earlier)
+        last_asked = self.story_state(sid).get("last_review_asked", "")
+        again = []
+        if re_review:
+            again = [f"This is re-review {len(earlier) + 1}. Check first that what you asked for last time is done:",
+                     last_asked or "(not recorded)",
+                     "Only a defect that breaks an acceptance criterion, the client's feedback, security or data "
+                     "integrity is a blocker now. Anything else is a nit; do not raise new style or nice-to-have "
+                     "changes. Before asking to change a shared convention (a table, a column, a helper), check how "
+                     "the rest of the app does it (other files in src/): code that matches the rest of the app is "
+                     "correct."]
         task = "\n".join([
             f"Review story {sid}: {story.get('title', '')}. CI is GREEN (lint, types, tests passed).",
+            *again,
             "Check in order: correctness against each AC, contract and design (openapi.yaml, schema, ADRs), security "
             "(validation, authorization, secrets, safe queries), performance (N+1, indexes, unbounded lists), tests "
             "(behaviour, failure cases), readability.",
@@ -831,14 +1915,25 @@ class BuildLoop:
         ])
         model_comments: List[Dict[str, Any]] = []
         result: Optional[RunResult] = None
-        for attempt in range(2):
+        skill_built = SKILLS_SKIP_DEVELOPER and bool(self.story_state(sid).get("skill_complete")) and not \
+            any(h.get("kind") == "dev_run" for h in self.story_state(sid).get("history", []))
+        for attempt in range(0 if skill_built else 2):
+            # Code written from the skill library is reviewed by the deterministic rules only (AC coverage,
+            # contract files, secrets): the skills' code was reviewed once, when it entered the library.
             result = self.runner(sid, tl, "tech-lead", sandbox, None).run(task, self.story_context(story, 8000),
                                                                            task_id=f"{sid}:review{attempt + 1}")
             if result.status == "done" and isinstance(result.envelope.get("comments", []), list):
                 model_comments = result.envelope.get("comments", []) or []
                 break
+            if result.status == "needs_input" and "cannot ask questions" not in task:
+                # A review has no one to ask: a story without formal ACs (a UAT fix) is judged against its client
+                # feedback (Q- entry) and definition of done.
+                task += ("\n\nYou cannot ask questions in a review. Decide from the diff, the story context above "
+                         "(for a UAT fix: the client's feedback in its Q- entry) and its definition of done: "
+                         + "; ".join(story.get("definition_of_done") or []) + ". Finish with the final JSON.")
         else:
-            return {"unavailable": True, "error": (result.error if result else "") or "invalid review envelope"}
+            if not skill_built:
+                return {"unavailable": True, "error": (result.error if result else "") or "invalid review envelope"}
 
         comments: List[Dict[str, Any]] = []
         dropped = 0
@@ -857,18 +1952,66 @@ class BuildLoop:
             comments.append({"file": str(c["file"]), "line": line, "severity": sev,
                              "rule": str(c.get("rule", "review")), "issue": str(c["issue"]), "fix": str(c["fix"]),
                              "source": "tech-lead"})
+        changed_now = set(workspace.changed_files(wt))
+        for c in comments:
+            f = str(c.get("file") or "")
+            if c.get("source") == "tech-lead" and c["severity"] in ("blocker", "major") and "." in f.split("/")[-1] \
+                    and f not in changed_now:
+                # The branch does not change that file (an earlier round's change, since restored): nothing to fix.
+                c["severity"] = "nit"
+                c["rule"] = f"{c.get('rule', '')} (file not changed by this story)"
         comments += self.code_review_checks(story, wt)
         for c in comments:
             c["id"] = self.next_id("REV")
+        if re_review:
+            # A re-review converges: the model's new "major" suggestions no longer send the developer back (they
+            # are kept as comments); its blockers and the deterministic checks (code_review_checks) still block.
+            for c in comments:
+                if c["severity"] == "major" and c.get("source") == "tech-lead":
+                    c["severity"] = "nit"
+                    c["rule"] = c["rule"] + " (follow-up)"
+            # The same model demand raised in two earlier reviews while CI (with the acceptance tests) is green:
+            # either the developer could not satisfy it or doing so broke the tests. It stops blocking (and is
+            # kept for the Architect) instead of looping until the story escalates.
+            seen = self._review_demands(sid)
+            for c in comments:
+                if c.get("source") == "tech-lead" and c["severity"] == "blocker" and ci.get("green") \
+                        and seen.get(self._demand_key(c), 0) >= 2:
+                    c["severity"] = "nit"
+                    c["rule"] = c["rule"] + " (raised %d times before; tests stay green)" % seen[self._demand_key(c)]
+                    self._history(sid, {"kind": "repeated_demand_downgraded", "issue": c["issue"][:200]})
+        # File ownership is the engine's call (scope.other_story): where it ruled a change allowed (a nit, e.g. a
+        # client bug fix deleting the duplicate page the report names), a reviewer's ownership blocker on the same
+        # file is overruled. Its other demands on that file still count.
+        allowed = {c.get("file") for c in comments if c.get("source") == "code" and c.get("severity") == "nit"
+                   and str(c.get("rule", "")).startswith("scope.other_story")}
+        for c in comments:
+            text = "%s %s" % (c.get("rule", ""), c.get("issue", ""))
+            if c.get("source") == "tech-lead" and c.get("file") in allowed and c["severity"] in ("blocker", "major") \
+                    and re.search(r"\b(owns|owned by|belongs to|wrote|another story|other stor)", text, re.I):
+                c["severity"] = "nit"
+                c["rule"] = str(c.get("rule", "")) + " (ownership: the engine allowed this change)"
+        # The skill library's acceptance tests are fixed: a reviewer's demand to change one cannot be met (the
+        # engine restores them before CI), so it is kept as a note instead of blocking.
+        fixed = set((((getattr(self, "state", None) or {}).get("stories", {}).get(sid) or {}).get("skills") or {})
+                    .get("acceptance_tests") or [])
+        for c in comments:
+            if c.get("source") == "tech-lead" and c.get("file") in fixed and c["severity"] in ("blocker", "major"):
+                c["severity"] = "nit"
+                c["rule"] = c.get("rule", "") + " (acceptance test: fixed by the skill library)"
         blocking = [c for c in comments if c["severity"] in ("blocker", "major")]
         decision = "changes_requested" if blocking else "approve"
+        if blocking:
+            self.set_story(sid, last_review_asked="\n".join(
+                f"- {c['file']}:{c['line']} {c['issue']} -> {c['fix']}" for c in blocking)[:3000])
         model_decision = str(result.envelope.get("decision", "")).lower() if result else ""
         review = {"story": sid, "decision": decision, "model_decision": model_decision, "comments": comments,
                   "dropped_invalid_comments": dropped, "ci_green": ci["green"], "degraded": bool(result and result.degraded)}
         self.record_review(sid, tl["agent_id"], "code_review", decision == "approve", review)
         self.emit("review.completed", actor=tl["agent_id"], task_id=sid,
                   data={"decision": decision, "blocking": len(blocking), "comments": len(comments)})
-        self._history(sid, {"kind": "review", "decision": decision, "blocking": len(blocking)})
+        self._history(sid, {"kind": "review", "decision": decision, "blocking": len(blocking),
+                            "comments": len(comments), "model": not skill_built})
         return review
 
     # ------------------------------------------------------------ QA
@@ -892,6 +2035,20 @@ class BuildLoop:
                                                          workspace.branch_dir_name(branch)))
         workspace.git(["branch", "-m", branch, f"archive/{branch}-{time.strftime('%Y%m%d-%H%M%S')}"], self.repo,
                       check=False)
+
+    def regression_only_qa(self, sid: str) -> Dict[str, Any]:
+        """QA for a story built from the skill library: its generated contract tests name every AC, so the full
+        regression suite on main is the check (no QA model run)."""
+        box = self.sandbox_for(self.repo, "qa", sid)
+        regression = box.run("test") if "test" in self.allow["commands"] else {"ok": False, "exit_code": -1,
+                                                                               "first_error": "no test command"}
+        self.record_test_run(sid, "regression", regression)
+        passed = bool(regression.get("ok"))
+        self._history(sid, {"kind": "qa", "round": 1, "passed": passed, "regression_only": True})
+        self.emit("qa.completed", actor="qa", task_id=sid, data={"passed": passed, "regression_only": True})
+        return {"passed": passed, "regression": regression, "branch": "main",
+                "feedback": "" if passed else "The regression suite failed on main:\n" +
+                str(regression.get("first_error") or regression.get("tail") or "")[:3000]}
 
     def qa_cycle(self, story: Dict[str, Any], qa_round: int, extra_feedback: str = "") -> Dict[str, Any]:
         sid = story["id"]
@@ -917,12 +2074,22 @@ class BuildLoop:
                "tests/test_skeleton.py does (shown below). Never assume port 8000 or a database file in the project "
                "folder. Test only this story's acceptance criteria and endpoints."] if has_base else []),
             "Report a bug only with evidence from a real run (failing test name and output). No evidence, no bug.",
+            "Assert behaviour the AC or the API contract states: status codes, fields, counts, who may do what. Do not "
+            "assert exact error wording or that a word is absent from a page, unless the AC quotes that text. When one "
+            "of your tests fails, first check your own expectation against the AC (for example ?limit=2&offset=2 returns "
+            "at most 2 rows); if the test is wrong, fix the test and run again, it is not an app bug.",
             'Finish with {"final": {"status": "done", "tests": [{"id": "TC-..", "ac": "AC-..", "file": "tests/.."}], '
             '"bugs": [{"ac": "AC-..", "severity": "blocker|major|minor", "steps": [], "expected": "", "actual": "", '
             '"evidence": "<failing test name>"}], "handoff_note": "..."}}.',
             extra_feedback and f"\nFeedback from the last round: {extra_feedback}",
         ])
-        preload = [p for p in ("tests/test_skeleton.py", "src/server.py", qa_file) if os.path.isfile(os.path.join(wt, p))]
+        modular = os.path.isfile(os.path.join(wt, "tests", "apptest.py"))
+        base_files = ("tests/apptest.py", "src/web.py", qa_file) if modular else ("tests/test_skeleton.py", "src/server.py", qa_file)
+        if modular:
+            task += ("\nHarness: subclass tests.apptest.AppTestCase (server on a free port, temp database); "
+                     "self.call(method, path, body, token=self.token()) returns (status, json); self.make(table) "
+                     "inserts a valid row with its parents.")
+        preload = [p for p in base_files if os.path.isfile(os.path.join(wt, p))]
         run = self.runner(sid, qa_agent, "qa", sandbox, branch).run(task, self.story_context(story, 10000),
                                                                    task_id=f"{sid}:qa{qa_round}", preload=preload)
         ran_tests_itself = any(e["name"] in ("run_tests", "run") and e["ok"] and
@@ -944,6 +2111,23 @@ class BuildLoop:
         uncovered = [ac for ac in acs if not _ac_pattern(ac).search(test_text)]
 
         failing = regression.get("failing_tests", []) or []
+        bad_data = self._qa_test_data_broke_schema(regression, failing)
+        if bad_data:
+            # QA's tests inserted rows the schema refuses (a role outside its CHECK list, a missing parent row):
+            # QA's mistake. QA rewrites its test data; the developer is not sent to "fix" the app.
+            self.record_review(sid, qa_agent["agent_id"], "qa", False,
+                               {"round": qa_round, "qa_test_data_invalid": bad_data})
+            self.emit("qa.completed", actor=qa_agent["agent_id"], task_id=sid,
+                      data={"round": qa_round, "passed": False, "bugs": 0, "uncovered": [],
+                            "note": "QA's test data broke the database rules; QA tries again"})
+            self._history(sid, {"kind": "qa", "round": qa_round, "passed": False, "qa_test_data_invalid": bad_data})
+            tables = schema_digest(os.path.join(self.repo or "", "src"))
+            workspace.remove_worktree(self.repo, wt)
+            return {"passed": False, "qa_retry": True, "branch": branch, "feedback": (
+                f"Your tests failed in their own setup, before reaching the app: {bad_data}. The app is not at fault. "
+                f"Rewrite the test data in {qa_file} to follow the schema exactly (allowed values in CHECK lists, "
+                f"parent rows created first for foreign keys, unique values). Prefer tests/fixtures.py make() where "
+                f"it exists; it fills required columns with valid values.\nTABLES:\n{tables}")}
         unreachable = self._qa_tests_could_not_reach_app(regression, failing)
         if unreachable:
             # QA's own tests could not reach the app: QA's mistake, not a product bug. QA tries again; the developer
@@ -959,6 +2143,14 @@ class BuildLoop:
                 f"Your tests could not reach the app ({unreachable}). The app is not running during tests: start it "
                 f"inside {qa_file} with server.make_server('127.0.0.1', 0) in a daemon thread, as "
                 f"tests/test_skeleton.py does, and use APP_DATA_DIR set to a temporary folder.")}
+        foreign = self._foreign_flaky_tests(sid, wt, failing, qa_file)
+        if foreign:
+            failing = [f for f in failing if f not in foreign]
+            self._history(sid, {"kind": "qa_foreign_flaky", "round": qa_round, "tests": foreign})
+            self.emit("protocol.normalized", actor="system", task_id=sid, data={"notes": [
+                f"not {sid}'s bug: other stories' tests that pass on their own but not in the full run: {foreign}"]})
+            if not failing:
+                regression = dict(regression, ok=True)
         claimed_bugs = [b for b in (run.envelope.get("bugs") or []) if isinstance(b, dict)]
         bugs, discarded = [], []
         for b in claimed_bugs:
@@ -1027,6 +2219,71 @@ class BuildLoop:
         return {"passed": False, "branch": branch, "feedback": "\n".join(feedback_lines), "report": report,
                 "bugs": bugs}
 
+    def _foreign_flaky_tests(self, sid: str, wt: str, failing: List[str], qa_file: str) -> List[str]:
+        """
+        Failing tests that belong to another story (a test file this story did not touch) and pass when run alone
+        with a fresh database. Their failure in the full run is an isolation problem in that story's tests.
+        """
+        own = set(workspace.changed_files(wt)) | {qa_file}
+        merged = self.story_state(sid).get("merged_diff") or ""
+        own |= {line[6:] for line in merged.splitlines() if line.startswith("+++ b/")}
+        found = []
+        for f in failing[:20]:
+            m = re.search(r"\(([\w.]+)\)", f)
+            if not m:
+                continue
+            dotted = m.group(1)
+            parts = dotted.split(".")
+            module = next((".".join(parts[:i]) for i in range(len(parts), 0, -1)
+                           if os.path.isfile(os.path.join(wt, *parts[:i]) + ".py")), "")
+            if not module:
+                continue
+            path = module.replace(".", "/") + ".py"
+            owner = self._file_owner(path)
+            if path in own or not owner or owner == sid:
+                continue
+            tmp = tempfile.mkdtemp(prefix="isolated-")
+            try:
+                env = scrubbed_env(tmp, self.allow.get("network_allowed", False))
+                env["APP_DATA_DIR"] = tmp
+                res = subprocess.run([sys.executable, "-m", "unittest", dotted], cwd=wt, env=env,
+                                     capture_output=True, text=True, timeout=120)
+                if res.returncode == 0:
+                    found.append(f)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        return found
+
+    @staticmethod
+    def _qa_test_data_broke_schema(regression: Dict[str, Any], failing: List[str]) -> str:
+        """
+        The database errors QA's own test code caused: a sqlite3.IntegrityError (a value outside a CHECK list, a
+        missing parent row) or OperationalError (a column or table that does not exist) raised inside a QA test file.
+        Only QA can edit that file, so it is sent back to QA even when other tests fail too (those are reported in
+        the next round). "" when there is none; a database error raised in app code stays a bug.
+        """
+        if regression.get("ok") or not failing or not any("test_qa_" in f for f in failing):
+            return ""
+        try:
+            with open(regression.get("log_path") or "", "r", encoding="utf-8", errors="ignore") as f:
+                log = f.read()
+        except OSError:
+            log = str(regression.get("first_error") or "") + str(regression.get("tail") or "")
+        reasons = []
+        for block in log.split("Traceback (most recent call last):")[1:]:
+            err = re.search(r"sqlite3\.(IntegrityError|OperationalError): ([^\n]+)", block)
+            if not err:
+                continue
+            frames = re.findall(r'File "([^"]+)", line \d+', block.split("sqlite3." + err.group(1))[0])
+            # Test helpers (fixtures.make, the test harness) insert what the test asked for: look past them.
+            while frames and frames[-1].endswith(("/src/fixtures.py", "/tests/apptest.py", "/tests/fixtures.py")):
+                frames.pop()
+            if frames and "/tests/test_qa_" in frames[-1] and err.group(2) not in reasons:
+                reasons.append(err.group(2))
+        return "; ".join(reasons)
+
     @staticmethod
     def _qa_tests_could_not_reach_app(regression: Dict[str, Any], failing: List[str]) -> str:
         """The reason, when the suite failed only because QA's tests could not connect to an app they assumed was
@@ -1074,12 +2331,18 @@ class BuildLoop:
     def perf_check(self, story: Dict[str, Any]) -> Dict[str, Any]:
         if not story.get("needs_perf"):
             return {"status": "not_needed"}
+        with devops.performance_preview_lease(self.session_id, self.projects_dir):
+            return self._perf_check_locked(story)
+
+    def _perf_check_locked(self, story: Dict[str, Any]) -> Dict[str, Any]:
+        if not story.get("needs_perf"):
+            return {"status": "not_needed"}
         sid = story["id"]
         if shutil.which("k6") is None:
             res = {"status": "not_run", "reason": "k6 is not installed locally; performance SLOs are unverified"}
             self.emit("perf.skipped", actor="perf-1", task_id=sid, data=res)
             return res
-        preview = devops.start_preview(self.session_id, projects_dir=self.projects_dir)
+        preview = devops.start_performance_preview(self.session_id, projects_dir=self.projects_dir)
         if not preview.get("ok"):
             res = {"status": "not_run", "reason": f"preview did not start: {preview.get('error') or preview.get('health')}"}
             self.emit("perf.skipped", actor="perf-1", task_id=sid, data=res)
@@ -1100,16 +2363,26 @@ class BuildLoop:
             return {"status": "failed", "reason": f"perf agent did not write {pt_id}.js ({run.error or run.status})"}
         summary_path = os.path.join(self.log_root, sid, f"{pt_id}-summary.json")
         os.makedirs(os.path.dirname(summary_path), exist_ok=True)
+        os.makedirs(sandbox.home_dir, exist_ok=True)
         proc = subprocess.run(["k6", "run", "--quiet", "--summary-export", summary_path, "-e", f"BASE={preview['url']}",
-                               script], cwd=wt, capture_output=True, text=True, timeout=3600)
+                               script], cwd=wt, env=scrubbed_env(sandbox.home_dir, sandbox.network_allowed), capture_output=True, text=True, timeout=3600)
         workspace.commit_all(wt, f"perf({sid}): {pt_id}", expected_branch=branch)
         with self._merge_lock:
-            workspace.merge_branch(self.repo, branch, f"Merge {branch}: {pt_id}")
-        workspace.remove_worktree(self.repo, wt)
-        res = {"status": "passed" if proc.returncode == 0 else "failed", "pt": pt_id, "exit_code": proc.returncode,
+            merged, merge_info = workspace.merge_branch(self.repo, branch, f"Merge {branch}: {pt_id}")
+        execution_status = "passed" if proc.returncode == 0 else "failed"
+        if merged:
+            workspace.remove_worktree(self.repo, wt)
+        res = {"status": "passed" if merged and proc.returncode == 0 else "failed",
+               "execution_status": execution_status, "evidence_status": "landed" if merged else "merge_failed",
+               "pt": pt_id, "exit_code": proc.returncode,
                "summary": self._load_json(summary_path, {}), "output": ((proc.stdout or "") + (proc.stderr or ""))[-1500:]}
+        if not merged:
+            res.update({"reason": f"Performance script merge failed: {str(merge_info)[:1000]}",
+                        "branch": branch, "worktree": wt})
         self.emit("perf.completed", actor=perf_agent["agent_id"], task_id=sid,
-                  data={"pt": pt_id, "status": res["status"], "exit_code": proc.returncode})
+                  data={"pt": pt_id, "status": res["status"], "exit_code": proc.returncode,
+                        "execution_status": execution_status, "evidence_status": res["evidence_status"],
+                        "reason": res.get("reason", "")})
         return res
 
     # ------------------------------------------------------------ judge
@@ -1172,6 +2445,15 @@ class BuildLoop:
             return self.judge_skeleton(story, qa)
         if int(story.get("points") or 0) <= 1:
             return {"pass": True, "skipped": True, "reason": "trivial story (<= 1 point, CI green)"}
+        st = self.story_state(sid)
+        if SKILLS_SKIP_DEVELOPER and st.get("skill_complete") and qa.get("passed"):
+            return {"pass": True, "skipped": True,
+                    "reason": "built from the skill library; contract tests and the full regression suite passed"}
+        reviews = [h for h in st.get("history", []) if h.get("kind") == "review"]
+        if int(story.get("points") or 0) <= 2 and qa.get("passed") and reviews and reviews[-1].get("model") \
+                and reviews[-1].get("decision") == "approve" and reviews[-1].get("comments", 1) == 0:
+            return {"pass": True, "skipped": True,
+                    "reason": "low risk: 2 points, Tech Lead approved with no comments, QA and regression passed"}
         role = rubric_role(story, diff)
         rubric = self._load_json(os.path.join(SKILLS_DIR, role, "rubric.json"), None) or \
             self._load_json(os.path.join(SKILLS_DIR, "fullstack", "rubric.json"), {"criteria": []})
@@ -1185,6 +2467,9 @@ class BuildLoop:
             f"suite passed ({qa.get('regression', {}).get('tests_run', '?')} tests).",
             "Score each criterion separately on its scale, quote or point to evidence in the diff, and give a concrete "
             "fix for every lost point. List every unsupported claim (cites nothing, or an ID that does not say that).",
+            "Developers cannot edit the contract (docs/openapi.yaml, docs/schema.md, ADRs). When code and contract "
+            "differ, the fix changes the code to match the contract. An endpoint the story needs that the contract "
+            "lacks is the Architect's gap, not the developer's: say so in the evidence and do not take points for it.",
             "Criteria:", crit_text,
             'Finish with {"final": {"status": "done", "scores": [{"criterion": "<id>", "score": 0, "max": 3, '
             '"evidence": "...", "fix": "..."}], "unsupported_claims": [], "handoff_note": "..."}}.',
@@ -1201,7 +2486,7 @@ class BuildLoop:
                     "reason": "LLM Judge unavailable or returned an invalid verdict"}
 
         by_id = {c["id"]: c for c in criteria}
-        scores, total, max_total, must_fail = [], 0, 0, []
+        scores, total, max_total, must_fail, contract_gaps = [], 0, 0, [], []
         given = {str(s.get("criterion")): s for s in result.envelope["scores"] if isinstance(s, dict)}
         for cid, c in by_id.items():
             s = given.get(cid)
@@ -1212,13 +2497,27 @@ class BuildLoop:
                 val = 0
             if s and not str(s.get("evidence", "")).strip():
                 val = 0  # every score needs evidence
+            fix_text = str((s or {}).get("fix", ""))
+            if s and val < cmax - 1 and "contract" in cid and CONTRACT_EDIT_RE.search(fix_text):
+                # The Judge wants the contract changed (a path or field the Architect never defined): developers may
+                # not edit it, so the story is not failed for it. The gap is logged for the Architect instead.
+                val = cmax - 1
+                contract_gaps.append(fix_text[:600])
             scores.append({"criterion": cid, "score": val, "max": cmax, "evidence": (s or {}).get("evidence", ""),
                            "fix": (s or {}).get("fix", "" if s else "criterion not scored")})
             total += val
             max_total += cmax
-            if c.get("must_pass") and val < cmax:
+            # must_pass: the criterion may not be failed (0-1 of 3). A 2 of 3 with a fix is a pass with a follow-up;
+            # requiring full marks on every must_pass criterion made the pass_threshold meaningless.
+            if c.get("must_pass") and val < int(c.get("must_pass_min", max(1, cmax - 1))):
                 must_fail.append(cid)
         unsupported = [u for u in (result.envelope.get("unsupported_claims") or []) if u]
+        if contract_gaps:
+            with self._state_lock:
+                self.state.setdefault("contract_gaps", []).append({"story": sid, "gaps": contract_gaps, "at": _now()})
+                self.save_state()
+            self.emit("protocol.normalized", actor="system", task_id=sid, data={"notes": [
+                f"contract gap for the Architect (not the developer's to fix): {g[:200]}" for g in contract_gaps]})
         threshold = rubric.get("pass_threshold")
         if threshold and rubric.get("max_total") and rubric["max_total"] != max_total:
             threshold = round(threshold * max_total / rubric["max_total"])
@@ -1233,6 +2532,9 @@ class BuildLoop:
         self._history(sid, {"kind": "judge", "pass": passed, "total": total, "max": max_total})
         feedback = "\n".join([f"- {s['criterion']}: {s['score']}/{s['max']} — fix: {s['fix']}" for s in scores
                               if s["score"] < s["max"]] + [f"- unsupported claim: {u}" for u in unsupported])
+        if any(re.search(r"openapi\.ya?ml|schema\.md|ADR-", s["fix"] or "") for s in scores):
+            feedback += ("\n- Note: you cannot edit docs/openapi.yaml, docs/schema.md or ADRs. Make the code match "
+                         "the contract; leave anything the contract does not define for the Architect.")
         if result.degraded:
             feedback += "\n- Judge was degraded (weaker than the author); a degraded Judge cannot pass a story."
         return {"pass": passed, "verdict": verdict, "feedback": feedback or "Judge failed the story."}

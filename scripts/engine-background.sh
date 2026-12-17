@@ -49,6 +49,12 @@ case "${1:-status}" in
       PID="$(cat "$PIDFILE")"; kill "$PID"
       for _ in $(seq 1 10); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
       kill -0 "$PID" 2>/dev/null && kill -9 "$PID"
+      # Commands the build started run in their own session; stop the ones still running in this project's
+      # worktrees (a hung test would otherwise keep running after the engine is gone).
+      for CHILD in $(pgrep -f "unittest|compileall|src.server" 2>/dev/null); do
+        CWD="$(lsof -a -p "$CHILD" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
+        case "$CWD" in "$ROOT"/data/projects/*/.virtualoffice/wt/*) kill "$CHILD" 2>/dev/null ;; esac
+      done
       echo "Background engine stopped (pid $PID)."
     else
       echo "No background engine is running."

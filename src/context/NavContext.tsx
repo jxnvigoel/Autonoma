@@ -18,6 +18,7 @@ export interface NavState {
   user: AccountUser | null;
   openProfile: () => void;
   openSettings: () => void;
+  openKeys: () => void;
   openSkills: () => void;
   openChecklist: () => void;
   signIn: () => void;

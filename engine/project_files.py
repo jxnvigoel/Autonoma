@@ -9,18 +9,30 @@ bypass that review.
 
 import os
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 ROOTS = {"repo": True, "docs": False}  # folder -> editable
 # .virtualoffice holds the build's working copies, logs and app data: engine internals, not the project's code.
-SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache", ".virtualoffice", ".appdata"}
+SKIP = {".git", ".DS_Store", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache", ".virtualoffice", ".appdata"}
 MAX_FILE_BYTES = 1_000_000
 MAX_NODES = 5000
 
-router = APIRouter()
+try:
+    import auth as office_auth
+except ImportError:
+    from engine import auth as office_auth
+
+
+def _require_project_owner(session_id: str, authorization: Optional[str] = Header(None)) -> None:
+    user = office_auth.require_user(authorization)
+    office_auth.require_owner(session_id, user)
+
+
+router = APIRouter(dependencies=[Depends(_require_project_owner)])
 
 
 def _project_dir(session_id: str) -> str:
@@ -111,6 +123,43 @@ def write_project_file(session_id: str, req: ProjectFileWrite):
     with open(full, "w", encoding="utf-8") as f:
         f.write(req.content)
     return {"path": req.path, "saved": True, "mtime": os.path.getmtime(full)}
+
+
+# ------------------------------------------------------------------ the client's zip (engine/project_zip.py)
+
+def _zip():
+    try:
+        import project_zip
+    except ImportError:
+        from engine import project_zip
+    return project_zip
+
+
+@router.get("/project-files/zip/{session_id}")
+def project_zip_status(session_id: str):
+    """Is the client's zip the same as the files on the Code page, and what differs?"""
+    _repo(session_id)
+    return _zip().status(session_id, _project_dir(session_id))
+
+
+@router.post("/project-files/zip/{session_id}")
+def project_zip_update(session_id: str):
+    """Remakes the zip from the current files; kept only if the app starts from it."""
+    _repo(session_id)
+    zips = _zip()
+    try:
+        return zips.update(session_id, _project_dir(session_id))
+    except zips.ZipError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.get("/project-files/zip/{session_id}/download")
+def project_zip_download(session_id: str):
+    _repo(session_id)
+    found = _zip().status(session_id, _project_dir(session_id))["zip"]
+    if not found:
+        raise HTTPException(status_code=404, detail="No zip has been made yet")
+    return FileResponse(found["path"], media_type="application/zip", filename=found["name"])
 
 
 # ------------------------------------------------------------------ git history (read-only)

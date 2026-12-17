@@ -1,0 +1,44 @@
+{
+ "id": "notifications",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "In-app notifications",
+ "summary": "notification table; notify(user_id, title, body, link) helper; GET /api/v1/notifications (mine, unread first, paged, unread count), POST /api/v1/notifications/{id}/read and /read-all.",
+ "keywords": [
+  "notification",
+  "notifications",
+  "alert",
+  "alerts",
+  "inbox",
+  "unread",
+  "bell",
+  "notify"
+ ],
+ "triggers": [
+  "\\bnotif(y|ication)",
+  "\\bin-app alert",
+  "\\binbox\\b",
+  "\\bunread\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/notifications.sql",
+   "path": "src/migrations/{{migration_no}}_notifications.sql",
+   "migration": true
+  },
+  {
+   "template": "template/notifications.py",
+   "path": "src/routes/notifications.py"
+  },
+  {
+   "template": "template/test_notifications.py",
+   "path": "tests/test_notifications.py"
+  }
+ ]
+}

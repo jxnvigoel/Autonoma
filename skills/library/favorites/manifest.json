@@ -1,0 +1,45 @@
+{
+ "id": "favorites",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Favorites / bookmarks",
+ "summary": "user_bookmark table; GET /api/v1/bookmarks (mine), PUT /api/v1/bookmarks {entity, entityId} (idempotent), DELETE /api/v1/bookmarks?entity=&entityId=.",
+ "keywords": [
+  "favorites",
+  "favourites",
+  "bookmark",
+  "save for later",
+  "follow",
+  "watchlist",
+  "starred",
+  "like"
+ ],
+ "triggers": [
+  "\\bfavou?rites?\\b",
+  "\\bbookmarks?\\b",
+  "\\bwatch ?list\\b",
+  "\\bsave(d)? (it |items? )?for later\\b",
+  "\\bstar(red)?\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/bookmarks.sql",
+   "path": "src/migrations/{{migration_no}}_bookmarks.sql",
+   "migration": true
+  },
+  {
+   "template": "template/bookmarks.py",
+   "path": "src/routes/bookmarks.py"
+  },
+  {
+   "template": "template/test_bookmarks.py",
+   "path": "tests/test_bookmarks.py"
+  }
+ ]
+}

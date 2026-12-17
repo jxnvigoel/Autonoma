@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from fastapi.testclient import TestClient
 
+import auth
 import jobs
 import main
 
@@ -29,7 +30,10 @@ class ProjectFilesTest(unittest.TestCase):
             f.write("# PRD\n")
         with open(os.path.join(proj, "intake.json"), "w") as f:
             f.write("{}")
-        self.patches = [mock.patch.object(main, "DATA_PROJECTS_DIR", self.tmp),
+        # An empty accounts database: these tests cover the editor, not login (see test_project_files_access.py).
+        self.patches = [mock.patch.object(auth, "DEFAULT_DB_PATH", os.path.join(self.tmp, "office.db")),
+                        mock.patch.object(auth, "DATA_PROJECTS_DIR", self.tmp),
+                        mock.patch.object(main, "DATA_PROJECTS_DIR", self.tmp),
                         mock.patch.object(jobs, "DATA_PROJECTS_DIR", self.tmp)]
         for p in self.patches:
             p.start()

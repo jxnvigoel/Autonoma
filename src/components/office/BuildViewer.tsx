@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../ui/Markdown";
 import {
   Hammer,
@@ -89,54 +89,110 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
-  const [delivered, setDelivered] = useState<{ path: string; report: string } | null>(null);
+  const [delivered, setDelivered] = useState<{ path: string; report: string; package: string; start_files: boolean } | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!sessionId) return;
-    const [b, a, g3, g4, ev] = await Promise.all([
-      apiGetBuildStatus(sessionId).catch(() => null),
-      apiGetAllowlist(sessionId).catch(() => null),
-      apiGetGateState(3, sessionId).catch(() => null),
-      apiGetGateState(4, sessionId).catch(() => null),
-      apiGetEvents(sessionId).catch(() => ({ events: [] })),
-    ]);
-    setBuild(b);
-    setAllowlist(a);
-    setGate3(g3);
-    setGate4(g4);
-    setEvents(ev.events.filter((e) => e.type !== "agent.status").slice(-40).reverse());
+
+  const [refreshError, setRefreshError] = useState(false);
+  const [loadedSession, setLoadedSession] = useState<string | null>(null);
+  const scope = useRef({ sessionId });
+  if (scope.current.sessionId !== sessionId) scope.current = { sessionId };
+  const issued = useRef(0);
+  const applied = useRef(0);
+  const pendingPolls = useRef(new Set<AbortController>());
+
+  useEffect(() => () => {
+    scope.current = { sessionId: scope.current.sessionId };
+  }, []);
+  useEffect(() => {
+    setBuild(null); setAllowlist(null); setGate3(null); setGate4(null); setEvents([]);
+    setBusy(null); setError(null); setFeedback(""); setDelivered(null);
+    setRefreshError(false); setLoadedSession(null);
   }, [sessionId]);
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  // Cancel obsolete session requests on switches and unmount.
+  useEffect(() => () => {
+    pendingPolls.current.forEach(controller => controller.abort());
+    pendingPolls.current.clear();
+  }, [sessionId]);
 
-  // Poll while the background build is running.
+  const refresh = useCallback(async () => {
+    if (!sessionId || scope.current.sessionId !== sessionId) return;
+    const token = scope.current;
+    const sequence = ++issued.current;
+    const controller = new AbortController();
+    pendingPolls.current.add(controller);
+    let timeoutId = 0;
+    const deadline = new Promise<null>((resolve) => {
+      controller.signal.addEventListener("abort", () => resolve(null), { once: true });
+      timeoutId = window.setTimeout(() => controller.abort(), 10000);
+    });
+    const read = <T,>(promise: Promise<T>) => Promise.race([promise.catch(() => null), deadline]);
+    const [b, a, g3, g4, ev] = await Promise.all([
+      read(apiGetBuildStatus(sessionId, controller.signal)),
+      read(apiGetAllowlist(sessionId, controller.signal)),
+      read(apiGetGateState(3, sessionId, controller.signal)),
+      read(apiGetGateState(4, sessionId, controller.signal)),
+      read(apiGetEvents(sessionId, 0, controller.signal)),
+    ]).finally(() => {
+      window.clearTimeout(timeoutId);
+      pendingPolls.current.delete(controller);
+    });
+    if (scope.current !== token || sequence < applied.current) return;
+    applied.current = sequence;
+    setBuild(previous => b ?? previous);
+    setAllowlist(previous => a ?? previous);
+    setGate3(previous => g3 ?? previous);
+    setGate4(previous => g4 ?? previous);
+    if (ev) setEvents(ev.events.filter(e => e.type !== "agent.status").slice(-40).reverse());
+    setRefreshError([b, a, g3, g4, ev].some(value => value === null));
+    setLoadedSession(sessionId);
+  }, [sessionId]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+  // Retry errors as well as running builds, keeping the last known values visible.
   useEffect(() => {
-    if (!build?.thread_alive) return;
+    if (!build?.thread_alive && !refreshError) return;
     const t = setInterval(refresh, 3000);
     return () => clearInterval(t);
-  }, [build?.thread_alive, refresh]);
+  }, [build?.thread_alive, refreshError, refresh]);
+
 
   const act = async (name: string, fn: () => Promise<unknown>) => {
+    if (refreshError) return;
+    const token = scope.current;
     setBusy(name);
     setError(null);
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (scope.current === token) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(null);
-      refresh();
+      if (scope.current === token) {
+        setBusy(null);
+        refresh();
+      }
     }
   };
 
   const stories = useMemo(() => Object.values(build?.stories ?? {}), [build]);
   const buildFinished = build?.status === "complete" || build?.status === "complete_with_issues";
+  const inactiveBuild = build?.status === "running" && build.thread_alive === false;
+
+  const previewUrl = (gate3?.summary ?? "").match(/Preview URL: (http:\/\/127\.0\.0\.1:\d+)/)?.[1] ?? null;
+  // The one thing to do now, so a finished build does not look like a dead end.
+  const nextStep = !buildFinished || build?.thread_alive ? null
+    : delivered ? "Delivered. Send the client the zip named below."
+    : gate4?.approved ? `Press Deliver to make the client's zip. It is saved in data/projects/${sessionId}/delivery/.`
+    : gate4?.status === "open" ? "Read the release checks below, then press Approve go-live."
+    : gate3?.approved ? "Press Prepare release (Gate 4). It reruns the tests and can take a few minutes."
+    : gate3?.status === "open" ? "Open the preview below and try the app. Then approve Gate 3, or report a bug."
+    : "The build is finished. Press Start Beta (Gate 3) to try the app.";
 
   if (!sessionId) {
     return <div className="p-6 text-xs text-brand-body">Select a project first.</div>;
   }
+
+  if (loadedSession !== sessionId) return <div className="p-6 text-xs text-brand-body">Loading build status...</div>;
 
   return (
     <div className="h-full overflow-y-auto space-y-4 p-1">
@@ -145,12 +201,14 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
         <div className="flex flex-wrap items-center gap-2">
           <Hammer className="w-4 h-4 text-orange-500" />
           <h3 className="text-sm font-bold text-brand-headline">Build &amp; Release (Stages 6–9)</h3>
-          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${statusTone(build?.status ?? "")}`}>
-            {build?.status ?? "not started"}
+          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${statusTone(inactiveBuild ? "inactive" : (build?.status ?? ""))}`}>
+            {inactiveBuild ? "inactive" : (build?.status ?? (refreshError ? "unknown" : "not started"))}
           </span>
           {build?.thread_alive && <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />}
         </div>
         {build?.message && <p className="text-[11px] text-amber-600">{build.message}</p>}
+        {inactiveBuild && <p className="text-[11px] text-amber-600">No active build worker. Saved state was running; resume when available.</p>}
+        {refreshError && <p className="mt-1 text-[11px] text-amber-400">Build data temporarily unavailable. Retrying; displayed values may be stale.</p>}
         {error && (
           <p className="flex items-start gap-1.5 text-[11px] text-red-600">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -178,7 +236,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
             </ul>
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={refreshError || busy !== null}
               onClick={() => act("allowlist", () => apiApproveAllowlist(sessionId))}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
             >
@@ -190,7 +248,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={!canBuild || !allowlist?.approved || build?.thread_alive || busy !== null}
+            disabled={refreshError || !canBuild || !allowlist?.approved || build?.thread_alive || busy !== null}
             onClick={() => act("build", () => apiStartBuild(sessionId))}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
@@ -198,7 +256,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
           </button>
           <button
             type="button"
-            disabled={!buildFinished || build?.thread_alive || busy !== null}
+            disabled={refreshError || !buildFinished || build?.thread_alive || busy !== null}
             onClick={() => act("beta", () => apiStartBeta(sessionId))}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
@@ -206,7 +264,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
           </button>
           <button
             type="button"
-            disabled={!gate3?.approved || busy !== null}
+            disabled={refreshError || !gate3?.approved || busy !== null}
             onClick={() => act("release", () => apiPrepareRelease(sessionId))}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-accent hover:bg-brand-accent-hover text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
           >
@@ -214,11 +272,12 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
           </button>
           <button
             type="button"
-            disabled={!gate4?.approved || busy !== null}
+            disabled={refreshError || !gate4?.approved || busy !== null}
             onClick={() =>
               act("deliver", async () => {
-                const d = await apiDeliver(sessionId);
-                setDelivered({ path: d.path, report: d.report });
+                const actionScope = scope.current;
+              const d = await apiDeliver(sessionId);
+                if (scope.current === actionScope) setDelivered({ path: d.path, report: d.report, package: d.package, start_files: d.start_files });
               })
             }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
@@ -227,29 +286,22 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
           </button>
           {busy && <Loader2 className="w-4 h-4 animate-spin text-brand-muted self-center" />}
         </div>
-      </div>
-
-      {/* Board */}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
-        {COLUMNS.map((col) => {
-          const items = stories.filter((s) => col.statuses.includes(s.status));
-          return (
-            <div key={col.key} className="rounded-xl border border-brand-border bg-brand-surface p-2 space-y-2 min-h-[120px]">
-              <p className="text-[11px] font-bold text-brand-headline">
-                {col.title} <span className="text-brand-muted">({items.length})</span>
-              </p>
-              {items.map((s) => (
-                <StoryCard key={s.id} s={s} />
-              ))}
-            </div>
-          );
-        })}
+        {nextStep && (
+          <p className="text-xs text-brand-headline" role="status">
+            <b>Next step:</b> {nextStep}
+          </p>
+        )}
       </div>
 
       {/* Gate 3 */}
       {gate3 && gate3.status !== "not_open" && (
         <div className="rounded-2xl border border-brand-border bg-brand-card p-4 space-y-2">
           <p className="text-xs font-bold text-brand-headline">Gate 3 · Beta / UAT — {gate3.status}</p>
+          {gate3.status === "open" && previewUrl && (
+            <a href={previewUrl} target="_blank" rel="noreferrer" className="inline-block text-xs font-semibold text-brand-accent underline">
+              Open the preview ({previewUrl})
+            </a>
+          )}
           <pre className="text-[11px] whitespace-pre-wrap text-brand-body bg-brand-surface rounded-lg p-2 max-h-64 overflow-y-auto">
             {gate3.summary}
           </pre>
@@ -265,11 +317,12 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={!feedback.trim() || busy !== null}
+                  disabled={refreshError || !feedback.trim() || busy !== null}
                   onClick={() =>
                     act("uat", async () => {
-                      await apiSendUatFeedback(sessionId, feedback.trim(), "bug");
-                      setFeedback("");
+                      const actionScope = scope.current;
+                    await apiSendUatFeedback(sessionId, feedback.trim(), "bug");
+                      if (scope.current === actionScope) setFeedback("");
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
@@ -278,7 +331,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
                 </button>
                 <button
                   type="button"
-                  disabled={busy !== null}
+                  disabled={refreshError || busy !== null}
                   onClick={() => act("gate3", () => apiApproveGate3(sessionId, "UAT passed"))}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
                 >
@@ -300,7 +353,7 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
           {gate4.status === "open" && (
             <button
               type="button"
-              disabled={busy !== null}
+              disabled={refreshError || busy !== null}
               onClick={() => act("gate4", () => apiApproveGate4(sessionId, "go live"))}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
             >
@@ -313,9 +366,32 @@ export const BuildViewer: React.FC<BuildViewerProps> = ({ sessionId, canBuild })
       {delivered && (
         <div className="rounded-2xl border border-emerald-500/40 bg-brand-card p-4 space-y-2">
           <p className="text-xs font-bold text-emerald-600">Delivered locally to {delivered.path}</p>
+          <p className="text-xs text-brand-body">
+            Send the client <b>{delivered.package}</b>.{" "}
+            {delivered.start_files
+              ? "It starts with a double-click and includes a one-page guide. They need Python installed."
+              : "It has no double-click start for this kind of app; the guide inside lists the commands."}
+          </p>
           <Markdown source={delivered.report || ""} className="max-w-none" />
         </div>
       )}
+
+      {/* Board */}
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
+        {COLUMNS.map((col) => {
+          const items = stories.filter((s) => col.statuses.includes(s.status));
+          return (
+            <div key={col.key} className="rounded-xl border border-brand-border bg-brand-surface p-2 space-y-2 min-h-[120px] max-h-[70vh] overflow-y-auto">
+              <p className="text-[11px] font-bold text-brand-headline">
+                {col.title} <span className="text-brand-muted">({items.length})</span>
+              </p>
+              {items.map((s) => (
+                <StoryCard key={s.id} s={s} />
+              ))}
+            </div>
+          );
+        })}
+      </div>
 
       {/* Activity feed (from the event log) */}
       <div className="rounded-2xl border border-brand-border bg-brand-card p-4">

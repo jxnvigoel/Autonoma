@@ -1,0 +1,44 @@
+{
+ "id": "audit-log",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Audit log",
+ "summary": "audit_event table; record(actor, action, entity, entity_id, details) helper; GET /api/v1/audit (admin only, filter by entity/actor, paged).",
+ "keywords": [
+  "audit",
+  "audit log",
+  "activity log",
+  "history",
+  "change log",
+  "who changed",
+  "compliance",
+  "trail"
+ ],
+ "triggers": [
+  "\\baudit",
+  "\\bactivity (log|history)\\b",
+  "\\bchange (log|history)\\b",
+  "\\bwho (changed|did)\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/audit.sql",
+   "path": "src/migrations/{{migration_no}}_audit.sql",
+   "migration": true
+  },
+  {
+   "template": "template/audit.py",
+   "path": "src/routes/audit.py"
+  },
+  {
+   "template": "template/test_audit_log.py",
+   "path": "tests/test_audit_log.py"
+  }
+ ]
+}

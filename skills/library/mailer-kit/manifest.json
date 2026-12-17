@@ -1,0 +1,22 @@
+{
+ "id": "mailer-kit",
+ "mode": "apply",
+ "kind": "kit",
+ "version": 1,
+ "name": "Outgoing email (local outbox)",
+ "summary": "src/mailer.py: send(to, subject, body) writes the email to APP_DATA_DIR/outbox/ as a .eml file (no network). Swap in SMTP later through MAIL_SMTP_HOST.",
+ "keywords": [
+  "email",
+  "mail",
+  "smtp",
+  "outbox",
+  "send email",
+  "notification email"
+ ],
+ "files": [
+  {
+   "template": "template/mailer.py",
+   "path": "src/mailer.py"
+  }
+ ]
+}

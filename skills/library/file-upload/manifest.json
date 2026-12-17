@@ -1,0 +1,46 @@
+{
+ "id": "file-upload",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "File upload and download",
+ "summary": "POST /api/v1/files (raw body, ?name=, Content-Type allow-list, 5 MB limit, stored under APP_DATA_DIR/uploads with a random name, SHA-256 recorded), GET /api/v1/files/{id} (owner only, safe Content-Disposition), DELETE.",
+ "keywords": [
+  "upload",
+  "file upload",
+  "attachment",
+  "image",
+  "avatar",
+  "photo",
+  "document",
+  "download",
+  "storage"
+ ],
+ "triggers": [
+  "\\bupload",
+  "\\battachment",
+  "\\bavatar\\b",
+  "\\bprofile (photo|picture|image)\\b",
+  "\\bfile storage\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/uploads.sql",
+   "path": "src/migrations/{{migration_no}}_uploads.sql",
+   "migration": true
+  },
+  {
+   "template": "template/files.py",
+   "path": "src/routes/files.py"
+  },
+  {
+   "template": "template/test_file_upload.py",
+   "path": "tests/test_file_upload.py"
+  }
+ ]
+}

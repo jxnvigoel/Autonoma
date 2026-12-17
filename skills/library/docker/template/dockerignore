@@ -1,0 +1,7 @@
+.git
+.appdata
+.virtualoffice
+**/__pycache__
+*.pyc
+tests
+reports

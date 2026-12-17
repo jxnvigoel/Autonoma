@@ -1,0 +1,4 @@
+{"id": "test-kit", "name": "API test harness", "mode": "apply", "kind": "kit", "version": 1,
+ "summary": "tests/apptest.py: AppTestCase starts the server on a free port with an empty temp database; call(method, path, body, token) returns (status, json); token() signs a test user in; make(table) inserts a valid row.",
+ "keywords": ["tests", "unittest", "api test", "integration test", "harness"],
+ "files": [{"template": "template/apptest.py", "path": "tests/apptest.py"}]}

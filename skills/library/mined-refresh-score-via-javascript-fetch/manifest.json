@@ -1,0 +1,20 @@
+{
+ "id": "mined-refresh-score-via-javascript-fetch",
+ "name": "Refresh Score via JavaScript Fetch",
+ "mode": "guide",
+ "kind": "feature",
+ "version": 1,
+ "origin": "mined",
+ "summary": "Mined from ST-014: Refresh Score via JavaScript Fetch",
+ "keywords": [
+  "refresh",
+  "score",
+  "via",
+  "javascript",
+  "fetch"
+ ],
+ "triggers": [],
+ "requires": [],
+ "covers_story": false,
+ "files": []
+}

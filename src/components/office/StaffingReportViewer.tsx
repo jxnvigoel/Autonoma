@@ -406,7 +406,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                   </span>
                   <span
                     className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
-                      budgetGuard.status === "paused"
+                      budgetGuard.status === "paused" || budgetGuard.status === "unavailable"
                         ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
                         : budgetGuard.status === "warning"
                         ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
@@ -421,7 +421,7 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                   <div className="p-2.5 rounded-lg bg-brand-subtle">
                     <span className="text-[10px] text-brand-body block">Tokens Consumed</span>
                     <span className="font-mono font-bold text-brand-headline mt-0.5 block">
-                      {budgetGuard.spent_tokens?.toLocaleString()} tokens
+                      {budgetGuard.spent_tokens === null ? "Unknown" : `${budgetGuard.spent_tokens.toLocaleString()} tokens`}
                     </span>
                   </div>
 
@@ -435,14 +435,14 @@ export const StaffingReportViewer: React.FC<StaffingReportViewerProps> = ({
                   <div className="p-2.5 rounded-lg bg-brand-subtle">
                     <span className="text-[10px] text-brand-body block">Threshold Consumed</span>
                     <span className="font-mono font-bold text-brand-headline mt-0.5 block">
-                      {budgetGuard.token_percent}%
+                      {budgetGuard.token_percent === null ? "Unknown" : `${budgetGuard.token_percent}%`}
                     </span>
                   </div>
 
                   <div className="p-2.5 rounded-lg bg-brand-subtle">
                     <span className="text-[10px] text-brand-body block">Real Cloud Spend</span>
                     <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 block">
-                      ${budgetGuard.spent_cost_usd?.toFixed(4)} USD
+                      {budgetGuard.spent_cost_usd === null ? "Unknown" : `$${budgetGuard.spent_cost_usd.toFixed(4)} USD`}
                     </span>
                   </div>
                 </div>

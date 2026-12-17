@@ -1,0 +1,39 @@
+{
+ "id": "csv-export",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "CSV export",
+ "summary": "GET /api/v1/export/{table}.csv streams a schema table as CSV (admin only; secrets never exported; spreadsheet formula injection neutralised).",
+ "keywords": [
+  "export",
+  "csv",
+  "download",
+  "spreadsheet",
+  "excel",
+  "report",
+  "data export"
+ ],
+ "triggers": [
+  "\\bexport",
+  "\\bcsv\\b",
+  "\\bdownload (a |the )?(report|data)\\b",
+  "\\bspreadsheet\\b"
+ ],
+ "resolver": "tables",
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/export_csv.py",
+   "path": "src/routes/export_csv.py"
+  },
+  {
+   "template": "template/test_csv_export.py",
+   "path": "tests/test_csv_export.py"
+  }
+ ]
+}

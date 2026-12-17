@@ -1,0 +1,22 @@
+{
+ "id": "mined-sign-in-page-users-sign-up-log-in-and-log-out",
+ "name": "Sign-in page: users sign up, log in and log out",
+ "mode": "guide",
+ "kind": "feature",
+ "version": 1,
+ "origin": "mined",
+ "summary": "Mined from ST-016: Sign-in page: users sign up, log in and log out",
+ "keywords": [
+  "sign",
+  "page",
+  "sign",
+  "up",
+  "log",
+  "log",
+  "out"
+ ],
+ "triggers": [],
+ "requires": [],
+ "covers_story": false,
+ "files": []
+}

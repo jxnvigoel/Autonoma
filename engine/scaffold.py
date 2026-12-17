@@ -64,6 +64,19 @@ from contextlib import closing
 from src import db
 
 SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
+MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations")
+
+
+def migration_files() -> list:
+    """Feature migrations, src/migrations/NNN_<name>.sql, applied in name order after the base schema."""
+    if not os.path.isdir(MIGRATIONS_DIR):
+        return []
+    return sorted(f for f in os.listdir(MIGRATIONS_DIR) if f.endswith(".sql"))
+
+
+def _read(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
 
 
 def schema_sql() -> str:
@@ -72,6 +85,8 @@ def schema_sql() -> str:
 
 
 def table_names() -> list:
+    """The tables of the approved schema (docs/schema.md). Feature migrations may add support tables (sessions,
+    uploads): they are created, but not counted here."""
     names = re.findall(r'(?i)CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["`\\[]?(\\w+)', schema_sql())
     return list(dict.fromkeys(names))
 
@@ -85,7 +100,7 @@ def _idempotent(sql: str) -> str:
 
 
 def migrate(conn=None) -> list:
-    """Applies the schema if this version is not applied yet. Returns the tables in the database."""
+    """Applies the schema (and each feature migration) once. Returns the schema's tables in the database."""
     own = conn is None
     conn = conn or db.connect()
     try:
@@ -97,8 +112,15 @@ def migrate(conn=None) -> list:
             conn.executescript(_idempotent(sql))
             conn.execute("INSERT INTO schema_migrations (version) VALUES (?)", (version,))
             conn.commit()
+        for name in migration_files():
+            if not conn.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (name,)).fetchone():
+                conn.executescript(_idempotent(_read(os.path.join(MIGRATIONS_DIR, name))))
+                conn.execute("INSERT INTO schema_migrations (version) VALUES (?)", (name,))
+                conn.commit()
+        wanted = set(table_names())
         return [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
-                                           "AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'")]
+                                           "AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'")
+                if r[0] in wanted]
     finally:
         if own:
             conn.close()
@@ -116,7 +138,11 @@ if __name__ == "__main__":
 SERVER_PY = f'''"""
 HTTP server. {MARKER} (standard library only).
 
-Add an endpoint: write a function (handler, params) -> (status, body) and register it with @route, for example
+Do not add endpoints here: put each feature in its own module, src/routes/<feature>.py (loaded automatically):
+
+    from contextlib import closing
+    from src import db
+    from src.web import problem, route
 
     @route("GET", "/api/leagues")
     def list_leagues(handler, params):
@@ -139,21 +165,7 @@ from urllib.parse import parse_qs, urlparse
 from src import db, migrate
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-ROUTES = {{}}
-
-
-def route(method: str, path: str):
-    def register(fn):
-        ROUTES[(method.upper(), path)] = fn
-        return fn
-    return register
-
-
-def problem(status: int, title: str, detail: str = ""):
-    body = {{"type": "about:blank", "title": title, "status": status}}
-    if detail:
-        body["detail"] = detail
-    return status, body
+from src.web import ROUTES, problem, route  # noqa: F401 (feature modules import these from src.web)
 
 
 @route("GET", "/health")
@@ -167,6 +179,9 @@ def api_status(handler, params):
     with closing(db.connect()) as conn:
         tables = migrate.migrate(conn)
     return 200, {{"status": "ok", "database": "connected", "tables": len(tables)}}
+
+
+from src import routes as _feature_modules  # noqa: E402,F401  registers every src/routes/<feature>.py
 
 
 def _match(method: str, path: str):
@@ -218,18 +233,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(url.path)
             return self._send(*problem(404, "Not found", url.path))
         params["query"] = {{k: v[0] for k, v in parse_qs(url.query).items()}}
-        if method in ("POST", "PUT", "PATCH"):
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""
-            try:
-                params["body"] = json.loads(raw.decode("utf-8")) if raw else {{}}
-            except ValueError:
-                return self._send(*problem(400, "Invalid JSON body"))
+            ctype = (self.headers.get("Content-Type") or "application/json").lower()
+            if "json" not in ctype:
+                params["raw"], params["body"] = raw, {{}}  # a file or form body: the handler reads params["raw"]
+            else:
+                try:
+                    params["body"] = json.loads(raw.decode("utf-8")) if raw else {{}}
+                except ValueError:
+                    return self._send(*problem(400, "Invalid JSON body"))
         try:
             status, body = fn(self, params)
         except Exception as e:  # reported as a Problem Details body, never a stack trace page
             status, body = problem(500, "Internal error", str(e))
-        self._send(status, body)
+        if status is not None:  # None: the handler wrote its own response (a download)
+            self._send(status, body)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -269,7 +289,122 @@ if __name__ == "__main__":
     main()
 '''
 
-SEED_PY = f'''"""Prepares the database for a preview: applies the schema. {MARKER}; add seed rows here."""
+WEB_PY = f'''"""
+Shared web helpers. {MARKER} (standard library only).
+
+Each feature is one small module, src/routes/<feature>.py, loaded automatically at start-up:
+
+    from contextlib import closing
+    from src import db
+    from src.web import page_args, problem, require, route
+
+    @route("POST", "/api/leagues")
+    def create_league(handler, params):
+        body = params.get("body") or {{}}
+        missing = require(body, "name")
+        if missing:
+            return missing
+        with closing(db.connect()) as conn:
+            cur = conn.execute("INSERT INTO tbl_league (name) VALUES (?)", (body["name"],))
+            conn.commit()
+        return 201, {{"id": cur.lastrowid, "name": body["name"]}}
+
+Handlers get (handler, params) and return (status, body). params["id"] etc. come from path parameters
+(@route("GET", "/api/leagues/{{id}}")), params["query"] from the query string, params["body"] from a JSON body.
+"""
+import re as _re
+
+ROUTES = {{}}
+
+
+def route(*args, methods=None, **_unused):
+    """
+    Registers a handler(handler, params) for a path. Every common form works:
+        @route("GET", "/api/v1/things/{{thing_id}}")         this app's style
+        @route("/api/v1/things", methods=["GET", "POST"])    Flask style
+        @route("/api/v1/things", "GET")                      path first
+        route("GET", "/api/v1/things", list_things)          direct registration
+    Flask-style <thing_id> or <int:thing_id> path parameters are read as {{thing_id}}.
+    """
+    handler_fn = next((a for a in args if callable(a)), None)
+    words = [a for a in args if isinstance(a, str)]
+    paths = [w for w in words if w.startswith("/")]
+    if not paths:
+        raise TypeError('route needs a path: @route("GET", "/api/v1/things")')
+    path = _re.sub(r"<(?:\\w+:)?(\\w+)>", r"{{\\1}}", paths[0])
+    verbs = [w.upper() for w in words if not w.startswith("/")] + [str(m).upper() for m in (methods or [])]
+    verbs = list(dict.fromkeys(verbs or ["GET"]))
+
+    def register(fn):
+        for verb in verbs:
+            ROUTES[(verb, path)] = fn
+        return fn
+    return register(handler_fn) if handler_fn is not None else register
+
+
+def problem(status: int, title: str, detail: str = ""):
+    """An RFC 9457 Problem Details error: return problem(404, "League not found")."""
+    body = {{"type": "about:blank", "title": title, "status": status}}
+    if detail:
+        body["detail"] = detail
+    return status, body
+
+
+def require(body, *fields):
+    """None when every field is present and non-empty, else a 422 problem naming the missing fields."""
+    if not isinstance(body, dict):
+        return problem(422, "Invalid body", "a JSON object is required")
+    missing = [f for f in fields if body.get(f) in (None, "")]
+    return problem(422, "Missing fields", ", ".join(missing)) if missing else None
+
+
+def page_args(query, default_limit: int = 20, max_limit: int = 100):
+    """(limit, offset) from ?limit=&offset= (or ?page=), clamped to sane bounds."""
+    query = query or {{}}
+    if isinstance(query.get("query"), dict):  # the whole params dict was passed
+        query = query["query"]
+    try:
+        limit = max(1, min(max_limit, int(query.get("limit", default_limit))))
+    except ValueError:
+        limit = default_limit
+    try:
+        offset = max(0, int(query.get("offset", 0)))
+        if "page" in query:
+            offset = (max(1, int(query["page"])) - 1) * limit
+    except ValueError:
+        offset = 0
+    return limit, offset
+
+
+def rows(cursor) -> list:
+    return [dict(r) for r in cursor.fetchall()]
+
+
+def bearer_token(handler):
+    """The token of an "Authorization: Bearer <token>" header, or None."""
+    value = handler.headers.get("Authorization", "") if handler is not None else ""
+    return value[7:].strip() if value.startswith("Bearer ") else None
+'''
+
+ROUTES_INIT_PY = f'''"""
+Feature modules. {MARKER}.
+
+Every module in this folder is imported when the server starts, so its @route functions are registered.
+Add a feature as src/routes/<feature>.py (import route/problem from src.web); do not edit src/server.py.
+"""
+import importlib
+import pkgutil
+
+for _name in sorted(m.name for m in pkgutil.iter_modules(__path__)):
+    importlib.import_module(__name__ + "." + _name)
+'''
+
+MIGRATIONS_README = (f"# Feature migrations ({MARKER})\n\nAdd NNN_<name>.sql (for example 002_comments.sql) "
+                     "for a new table or column a story needs. Each file is applied once, in name order, after "
+                     "src/schema.sql. Never edit a file that is already merged; add a new one.\n")
+
+SEED_PY = f'''"""Prepares the database for a preview: applies the schema, then fills an empty database with demo rows when
+src/seed_demo.py exists. {MARKER}; add seed rows here."""
 from contextlib import closing
 
 from src import db, migrate
@@ -279,6 +414,14 @@ def main() -> None:
     with closing(db.connect()) as conn:
         tables = migrate.migrate(conn)
     print(f"seeded: {{len(tables)}} tables ready")
+    try:
+        from src import seed_demo
+    except ImportError:
+        return
+    with closing(db.connect()) as conn:
+        empty = all(conn.execute('SELECT COUNT(*) FROM "%s"' % t).fetchone()[0] == 0 for t in seed_demo.TABLES)
+    if empty:
+        seed_demo.main()
 
 
 if __name__ == "__main__":
@@ -452,6 +595,9 @@ def python_files(app_name: str, schema_text: str) -> Dict[str, str]:
         "src/db.py": DB_PY,
         "src/migrate.py": MIGRATE_PY,
         "src/server.py": SERVER_PY,
+        "src/web.py": WEB_PY,
+        "src/routes/__init__.py": ROUTES_INIT_PY,
+        "src/migrations/README.md": MIGRATIONS_README,
         "src/seed.py": SEED_PY,
         "src/backup.py": BACKUP_PY,
         "src/restore.py": RESTORE_PY,
@@ -486,3 +632,67 @@ def write_python_scaffold(repo: str, app_name: str, schema_text: str) -> List[st
         with open(gitignore, "a", encoding="utf-8") as f:
             f.write("\n# Local app data (database, backups)\n.appdata/\n")
     return written
+
+
+OLD_DISPATCH = '            raw = self.rfile.read(length) if length else b""\n            try:\n                params["body"] = json.loads(raw.decode("utf-8")) if raw else {}\n            except ValueError:\n                return self._send(*problem(400, "Invalid JSON body"))\n        try:\n            status, body = fn(self, params)\n        except Exception as e:  # reported as a Problem Details body, never a stack trace page\n            status, body = problem(500, "Internal error", str(e))\n        self._send(status, body)\n'
+NEW_DISPATCH = '            raw = self.rfile.read(length) if length else b""\n            ctype = (self.headers.get("Content-Type") or "application/json").lower()\n            if "json" not in ctype:\n                params["raw"], params["body"] = raw, {}  # a file or form body: the handler reads params["raw"]\n            else:\n                try:\n                    params["body"] = json.loads(raw.decode("utf-8")) if raw else {}\n                except ValueError:\n                    return self._send(*problem(400, "Invalid JSON body"))\n        try:\n            status, body = fn(self, params)\n        except Exception as e:  # reported as a Problem Details body, never a stack trace page\n            status, body = problem(500, "Internal error", str(e))\n        if status is not None:  # None: the handler wrote its own response (a download)\n            self._send(status, body)\n'
+
+
+NEW_ROUTE_DEF = WEB_PY[WEB_PY.index("import re as _re"):WEB_PY.index("def problem(")]
+
+
+def upgrade_layout(repo: str) -> List[str]:
+    """
+    Moves an engine-generated app made before feature modules to the current layout: src/web.py (route, problem
+    and helpers), src/routes/ (one module per feature, loaded automatically) and src/migrations/. Each story then
+    writes small new files instead of editing one growing server file that no longer fits a model's request.
+    Idempotent; a file the engine did not generate is left alone. Returns the paths changed.
+    """
+    import re
+    src = os.path.join(repo, "src")
+    server_path = os.path.join(src, "server.py")
+    if not os.path.isfile(server_path):
+        return []
+    changed = []
+
+    def write(rel: str, text: str) -> None:
+        path = os.path.join(repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        changed.append(rel)
+
+    web_path = os.path.join(src, "web.py")
+    if os.path.isfile(web_path):
+        with open(web_path, "r", encoding="utf-8") as f:
+            web = f.read()
+        head = "import re as _re" if "import re as _re" in web else "ROUTES = {}"
+        cur = web[web.index(head):web.index("def problem(")] if (head in web and "def problem(" in web) else ""
+        if MARKER in web and cur and cur.rstrip() != NEW_ROUTE_DEF.rstrip():
+            # route() learns the forms models write (Flask style, path first, direct registration, <param>)
+            write("src/web.py", web.replace(cur, NEW_ROUTE_DEF))
+    with open(server_path, "r", encoding="utf-8") as f:
+        server = f.read()
+    if MARKER not in server or "from src.web import" in server:
+        return changed
+    block = re.search(r"\nROUTES = \{\}\n\n\ndef route\(.*?\n\n\ndef problem\(.*?return status, body\n", server, re.S)
+    if not block or "\n\ndef _match(" not in server:
+        return []
+    for rel, text in (("src/web.py", WEB_PY), ("src/routes/__init__.py", ROUTES_INIT_PY),
+                      ("src/migrations/README.md", MIGRATIONS_README)):
+        if not os.path.exists(os.path.join(repo, rel)):
+            write(rel, text)
+    server = (server[:block.start()] + "\nfrom src.web import ROUTES, problem, route  # noqa: F401 "
+              "(feature modules import these from src.web)\n" + server[block.end():])
+    server = server.replace("\n\ndef _match(", "\n\nfrom src import routes as _feature_modules  # noqa: E402,F401  "
+                            "registers every src/routes/<feature>.py\n\n\ndef _match(", 1)
+    server = server.replace(OLD_DISPATCH, NEW_DISPATCH)
+    server = server.replace('if method in ("POST", "PUT", "PATCH"):', 'if method in ("POST", "PUT", "PATCH", "DELETE"):')
+    write("src/server.py", server)
+    migrate_path = os.path.join(src, "migrate.py")
+    if os.path.isfile(migrate_path):
+        with open(migrate_path, "r", encoding="utf-8") as f:
+            current = f.read()
+        if MARKER in current and "MIGRATIONS_DIR" not in current and "def migrate(conn=None)" in current:
+            write("src/migrate.py", MIGRATE_PY)
+    return changed

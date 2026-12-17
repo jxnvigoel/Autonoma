@@ -1,0 +1,6 @@
+{"id": "auth-kit", "name": "Accounts, password hashing and bearer sessions", "mode": "apply", "kind": "kit", "version": 1,
+ "summary": "src/auth.py: PBKDF2 password hashing, create_user, authenticate, bearer-token sessions (hashed, expiring) and authorize(handler, *roles) returning a 401/403 problem. Uses the schema's user table (email + password hash) or creates app_user.",
+ "keywords": ["auth", "authentication", "authorization", "bearer", "token", "session", "password", "hash", "login", "roles", "permission", "401", "403", "unauthorized", "access"],
+ "resolver": "auth",
+ "files": [{"template": "template/auth.py", "path": "src/auth.py"},
+           {"template": "template/sessions.sql", "path": "src/migrations/{{migration_no}}_auth_sessions.sql", "migration": true}]}

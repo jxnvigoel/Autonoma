@@ -22,7 +22,7 @@ npm install
 python3 -m pip install -r requirements.txt
 ```
 
-On Windows use `python` instead of `python3`. Then copy `.env.example` to `.env` and put your key after `GROQ_API_KEY=`. Check the setup with:
+On Windows use `python` instead of `python3`. The app asks for your own Groq key (and an optional OpenRouter key) at first start; change them later in Settings > API keys. You can also copy `.env.example` to `.env` and put your key after `GROQ_API_KEY=`. Check the setup with:
 
 ```
 npm run doctor

@@ -8,6 +8,8 @@ import re
 import json
 import sqlite3
 import hashlib
+import threading
+from functools import wraps
 import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
@@ -31,6 +33,14 @@ def get_file_sha256(filepath: str) -> str:
             hasher.update(chunk)
     return hasher.hexdigest()
 
+
+def _gate2_file_hash(filepath: str) -> str:
+    """A missing or unreadable artifact cannot prove an approval."""
+    try:
+        return get_file_sha256(filepath)
+    except OSError as exc:
+        logger.warning("Cannot hash Gate 2 artifact %s: %s", filepath, exc)
+        return ""
 
 def load_pricing_rates() -> Dict[str, Any]:
     """Loads model pricing rates from config/model_pricing.json."""
@@ -186,6 +196,7 @@ def check_budget_guard(
     - Warnings at 80%
     - Hard pause at 100% until the client raises the budget
     - Local models cost $0 but still count tokens (tokens are time on local hardware).
+    - A ledger that exists but cannot be read is unknown spend, not zero: status "unavailable", paused.
     """
     db_path = db_path or DEFAULT_DB_PATH
     session_dir = os.path.join(DATA_PROJECTS_DIR, session_id)
@@ -239,9 +250,11 @@ def check_budget_guard(
     # Query current spend
     spent_tokens = 0
     spent_cost_usd = 0.0
+    ledger_error = None
     if os.path.exists(db_path):
+        conn = None
         try:
-            conn = sqlite3.connect(db_path)
+            conn = sqlite3.connect(db_path, timeout=30)  # parallel agents write here: wait out a short lock
             cur = conn.cursor()
             cur.execute("""
                 SELECT SUM(input_tokens + output_tokens), SUM(cost_usd)
@@ -252,11 +265,33 @@ def check_budget_guard(
             if row and row[0] is not None:
                 spent_tokens = int(row[0])
                 spent_cost_usd = float(row[1] or 0.0)
-            conn.close()
-        except sqlite3.OperationalError:
-            pass  # no ledger table yet: nothing has been spent
         except Exception as e:
-            logger.warning(f"Error querying budget guard totals: {e}")
+            # Only a missing table means nothing has been spent yet. Locked, corrupt or unreadable is unknown.
+            if "no such table" not in str(e).lower():
+                ledger_error = e
+        finally:
+            if conn is not None:
+                conn.close()
+
+    if ledger_error is not None:
+        logger.warning(f"Budget accounting unavailable for {session_id}: {ledger_error}")
+        return {
+            "session_id": session_id,
+            "accounting_available": False,
+            "spent_tokens": None,
+            "budget_limit_tokens": token_limit,
+            "token_percent": None,
+            "spent_cost_usd": None,
+            "budget_limit_usd": usd_limit,
+            "usd_percent": None,
+            "warn_80": True,
+            "pause_100": True,
+            "status": "unavailable",
+            "message": ("Budget accounting is unavailable: the usage ledger could not be read, so the agents are "
+                        "paused instead of spending an unknown amount. Try again shortly; if it continues, check "
+                        "the ledger file (data/office.db)."),
+            "notes": f"Ledger error: {ledger_error}"
+        }
 
     token_percent = (spent_tokens / token_limit * 100.0) if token_limit > 0 else 0.0
     usd_percent = (spent_cost_usd / usd_limit * 100.0) if (usd_limit and usd_limit > 0) else 0.0
@@ -285,6 +320,7 @@ def check_budget_guard(
 
     return {
         "session_id": session_id,
+        "accounting_available": True,
         "spent_tokens": spent_tokens,
         "budget_limit_tokens": token_limit,
         "token_percent": round(token_percent, 1),
@@ -333,6 +369,29 @@ def raise_budget(
 # GATE 2 STATE & APPROVAL MANAGEMENT
 # ==============================================================================
 
+# Gate 2 DB and JSON updates are separate; serialize their readers and writers
+# in the single engine process so polling cannot invalidate an in-flight decision.
+_gate2_lock = threading.RLock()
+_gate2_writes = threading.local()
+def _serialize_gate2(fn):
+    @wraps(fn)
+    def wrapped(session_id, *args, **kwargs):
+        with _gate2_lock:
+            writing = getattr(_gate2_writes, "sessions", ())
+            if fn.__name__ == "get_gate2_state":
+                if session_id in writing:
+                    # A reentrant read must fail closed without mutating the DB.
+                    return {"session_id": session_id, "gate": 2, "status": "pending",
+                            "approved": False, "invalidated_reason": "Gate 2 update in progress; retry."}
+                return fn(session_id, *args, **kwargs)
+            _gate2_writes.sessions = writing + (session_id,)
+            try:
+                return fn(session_id, *args, **kwargs)
+            finally:
+                _gate2_writes.sessions = writing
+    return wrapped
+
+@_serialize_gate2
 def get_gate2_state(session_id: str, db_path: Optional[str] = None) -> Dict[str, Any]:
     """Retrieves current Gate 2 state from JSON file and SQLite approvals table."""
     db_path = db_path or DEFAULT_DB_PATH
@@ -346,7 +405,8 @@ def get_gate2_state(session_id: str, db_path: Optional[str] = None) -> Dict[str,
     if os.path.exists(gate2_file):
         try:
             with open(gate2_file, "r", encoding="utf-8") as f:
-                gate2_state = json.load(f)
+                loaded = json.load(f)
+                gate2_state = loaded if isinstance(loaded, dict) else {}
         except Exception:
             gate2_state = {}
 
@@ -360,6 +420,7 @@ def get_gate2_state(session_id: str, db_path: Optional[str] = None) -> Dict[str,
 
     # Check database approvals table
     db_status = "open"
+    db_found = False
     db_note = None
     approval_id = f"approval_gate2_{session_id}"
     if os.path.exists(db_path):
@@ -370,21 +431,74 @@ def get_gate2_state(session_id: str, db_path: Optional[str] = None) -> Dict[str,
             cur.execute("SELECT status, note, decided_at FROM approvals WHERE id = ?", (approval_id,))
             row = cur.fetchone()
             if row:
+                db_found = True
                 db_status = row["status"]
                 db_note = row["note"]
             conn.close()
         except Exception:
             pass
 
-    is_approved = (gate2_state.get("approved", False) or db_status == "approved")
+    if not gate2_state:
+        gate2_state = {
+            "session_id": session_id,
+            "gate": 2,
+            "status": "pending" if has_team_plan else "waiting_for_team_plan",
+            "approved": False,
+            "approved_at": None,
+            "feedback": "",
+            "has_team_plan": has_team_plan,
+            "has_staffing_report": has_staffing_report
+        }
+
+    file_approved = gate2_state.get("approved") is True
+    is_approved = file_approved or db_status == "approved"
 
     # Invalidation check: If team-plan.json or estimate.json changed after approval, invalidate
-    current_plan_hash = get_file_sha256(team_plan_file)
+    current_plan_hash = _gate2_file_hash(team_plan_file)
     saved_plan_hash = gate2_state.get("approved_plan_sha256", "")
-    current_est_hash = get_file_sha256(estimate_file)
+    current_est_hash = _gate2_file_hash(estimate_file)
     saved_est_hash = gate2_state.get("approved_estimate_sha256", "")
 
-    if is_approved and saved_plan_hash and current_plan_hash != saved_plan_hash:
+    if file_approved and not db_found:
+        logger.warning("Gate 2 approval database record unavailable for %s", session_id)
+        is_approved = False
+        gate2_state["approved"] = False
+        gate2_state["status"] = "invalidated"
+        gate2_state["invalidated_reason"] = "Approval database record unavailable; cannot verify approval."
+    elif db_found and file_approved != (db_status == "approved"):
+        logger.warning("Gate 2 approval records disagree for %s", session_id)
+        is_approved = False
+        gate2_state["approved"] = False
+        if db_status == "changes_requested" or gate2_state.get("status") == "changes_requested":
+            gate2_state["status"] = "changes_requested"
+        else:
+            gate2_state["status"] = "invalidated"
+        gate2_state["invalidated_reason"] = "Approval records disagree. Reapprove the current plan and estimate."
+        if db_status == "approved":
+            try:
+                conn = sqlite3.connect(db_path)
+                cur = conn.cursor()
+                cur.execute("UPDATE approvals SET status = 'open', note = 'Invalidated: approval records disagree' WHERE id = ?", (approval_id,))
+                conn.commit()
+                conn.close()
+            except Exception:
+                pass
+    elif is_approved and (not saved_plan_hash or not saved_est_hash):
+        logger.warning("Gate 2 approval for %s lacks artifact provenance", session_id)
+        gate2_state["approved"] = False
+        gate2_state["status"] = "invalidated"
+        gate2_state["invalidated_reason"] = "Approval provenance is missing or unreadable. Reapprove the current plan and estimate."
+        is_approved = False
+        if os.path.exists(db_path):
+            try:
+                conn = sqlite3.connect(db_path)
+                cur = conn.cursor()
+                cur.execute("UPDATE approvals SET status = 'open', note = 'Invalidated: missing approval provenance' WHERE id = ?", (approval_id,))
+                conn.commit()
+                conn.close()
+            except Exception:
+                pass
+    elif is_approved and saved_plan_hash and current_plan_hash != saved_plan_hash:
         logger.warning(f"Gate 2 approval invalidated for {session_id}: team-plan.json was modified after approval.")
         gate2_state["approved"] = False
         gate2_state["status"] = "invalidated"
@@ -415,18 +529,6 @@ def get_gate2_state(session_id: str, db_path: Optional[str] = None) -> Dict[str,
             except Exception:
                 pass
 
-    if not gate2_state:
-        gate2_state = {
-            "session_id": session_id,
-            "gate": 2,
-            "status": "pending" if has_team_plan else "waiting_for_team_plan",
-            "approved": False,
-            "approved_at": None,
-            "feedback": "",
-            "has_team_plan": has_team_plan,
-            "has_staffing_report": has_staffing_report
-        }
-
     gate2_state["approved"] = is_approved
     gate2_state["has_team_plan"] = has_team_plan
     gate2_state["has_staffing_report"] = has_staffing_report
@@ -434,6 +536,7 @@ def get_gate2_state(session_id: str, db_path: Optional[str] = None) -> Dict[str,
     return gate2_state
 
 
+@_serialize_gate2
 def save_gate2_approval_record(
     session_id: str,
     summary_markdown: str,
@@ -483,6 +586,7 @@ def save_gate2_approval_record(
     return approval_id
 
 
+@_serialize_gate2
 def approve_gate2(
     session_id: str,
     client_notes: Optional[str] = None,
@@ -508,8 +612,10 @@ def approve_gate2(
 
     approval_id = f"approval_gate2_{session_id}"
     now_iso = datetime.now(timezone.utc).isoformat()
-    plan_hash = get_file_sha256(team_plan_file)
-    est_hash = get_file_sha256(estimate_file)
+    plan_hash = _gate2_file_hash(team_plan_file)
+    est_hash = _gate2_file_hash(estimate_file)
+    if not plan_hash or not est_hash:
+        raise HTTPException(status_code=409, detail="Gate 2 requires a readable team plan and estimate before approval.")
 
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
@@ -549,6 +655,7 @@ def approve_gate2(
     }
 
 
+@_serialize_gate2
 def request_changes_gate2(
     session_id: str,
     feedback: str,

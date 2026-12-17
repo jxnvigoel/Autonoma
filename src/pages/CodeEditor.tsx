@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Bot,
   FileCode2,
@@ -21,13 +21,16 @@ import { TerminalPanel } from "../components/editor/TerminalPanel";
 import { FileTree } from "../components/editor/FileTree";
 import {
   EngineStatus,
+  ProjectZipStatus,
   apiGetBuildStatus,
+  apiGetProjectZip,
   apiGetProjectFile,
   apiGetProjectTree,
   apiSaveProjectFile,
 } from "../lib/engine";
 import { useConversation } from "../context/ConversationContext";
 import { GitHistory } from "../components/editor/GitHistory";
+import { ZipPanel } from "../components/editor/ZipPanel";
 import { TreeNode } from "../types/electron";
 import {
   openFolderDialog,
@@ -111,6 +114,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [buildRunning, setBuildRunning] = useState<boolean>(false);
   const [projectRepoPath, setProjectRepoPath] = useState<string>("");
   const [sidePanel, setSidePanel] = useState<"files" | "history">("files");
+  const [zipStatus, setZipStatus] = useState<ProjectZipStatus | null>(null);
+  const seenTree = useRef<string | null>(null);
+  const changedFiles = useMemo(
+    () =>
+      Object.fromEntries(
+        (zipStatus?.changes ?? []).flatMap((c) => (c.status === "deleted" ? [] : [[`repo/${c.path}`, c.status] as const]))
+      ),
+    [zipStatus]
+  );
 
   // A commit's changes open as a read-only tab next to the files.
   const openDiffTab = (title: string, diff: string) => {
@@ -164,17 +176,25 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [sessionId, loadProjectTree]);
 
-  // While the build is running, follow what the agents write: refresh the tree and reload open
-  // files that changed on disk (files with unsaved edits are left alone).
+  // Follow the files on disk, whoever writes them (agents, the terminal, another editor): refresh the tree and
+  // reload open files that changed (files with unsaved edits are left alone).
   useEffect(() => {
     if (source !== "project" || !sessionId) return;
     let alive = true;
+    setZipStatus(null);
+    seenTree.current = null;
     const tick = async () => {
-      const build = await apiGetBuildStatus(sessionId).catch(() => null);
+      const [build, zip] = await Promise.all([
+        apiGetBuildStatus(sessionId).catch(() => null),
+        apiGetProjectZip(sessionId).catch(() => null),
+      ]);
       if (!alive) return;
       const running = Boolean(build?.thread_alive);
       setBuildRunning(running);
-      if (!running) return;
+      if (zip) setZipStatus(zip);
+      const changed = Boolean(zip && seenTree.current && zip.tree !== seenTree.current);
+      if (zip) seenTree.current = zip.tree;
+      if (!running && !changed) return;
       await loadProjectTree();
       setOpenTabs((tabs) => {
         tabs
@@ -204,6 +224,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     if (!sessionId) return;
     await apiSaveProjectFile(sessionId, `${dirPath}/${name}`, "");
     await loadProjectTree();
+    refreshZip();
   };
 
   const handleOpenFolder = async () => {
@@ -292,11 +313,27 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           tab.id === activeTabId ? { ...tab, isDirty: false, mtime: mtime ?? tab.mtime } : tab
         )
       );
+      refreshZip();
       setSavedStatus(true);
       setTimeout(() => setSavedStatus(false), 2000);
     } catch (err) {
       setEditorError(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  // The zip is made from the files on disk, so edits still open in tabs are saved first.
+  const saveAllProjectTabs = async () => {
+    if (source !== "project" || !sessionId) return;
+    for (const tab of openTabs.filter((t) => t.isDirty && !t.readOnly)) {
+      const { mtime } = await apiSaveProjectFile(sessionId, tab.path, tab.content);
+      setOpenTabs((prev) =>
+        prev.map((t) => (t.id === tab.id && t.content === tab.content ? { ...t, isDirty: false, mtime } : t))
+      );
+    }
+  };
+
+  const refreshZip = () => {
+    if (source === "project" && sessionId) apiGetProjectZip(sessionId).then(setZipStatus).catch(() => undefined);
   };
 
   const handleCloseTab = (e: React.MouseEvent, tabId: string) => {
@@ -513,7 +550,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               onOpenFolder={handleOpenFolder}
               projectMode={source === "project"}
               onCreateProjectFile={handleCreateProjectFile}
+              changedFiles={source === "project" ? changedFiles : undefined}
             />
+            )}
+            {source === "project" && sessionId && zipStatus && (
+              <ZipPanel
+                sessionId={sessionId}
+                status={zipStatus}
+                unsaved={openTabs.filter((t) => t.isDirty && !t.readOnly).length}
+                onSaveAll={saveAllProjectTabs}
+                onStatus={setZipStatus}
+              />
             )}
           </aside>
         )}

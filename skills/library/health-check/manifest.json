@@ -1,0 +1,40 @@
+{
+ "id": "health-check",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Health and readiness check",
+ "summary": "GET /health (liveness) is in the base; this adds the contract's health path (default /api/v1/health) answering status, database reachability, standard-library modules (httpServer, sqlite3), version and uptime, and /api/v1/health/ready returning 503 when the database is down.",
+ "keywords": [
+  "health",
+  "health check",
+  "liveness",
+  "readiness",
+  "status",
+  "uptime",
+  "monitoring",
+  "ping"
+ ],
+ "triggers": [
+  "\\bhealth[- ]?check\\b",
+  "\\bhealth endpoint\\b",
+  "\\breadiness\\b",
+  "\\bliveness\\b"
+ ],
+ "resolver": "health",
+ "requires": [
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/health.py",
+   "path": "src/routes/health.py"
+  },
+  {
+   "template": "template/test_health_check.py",
+   "path": "tests/test_health_check.py"
+  }
+ ],
+ "handles": "health"
+}

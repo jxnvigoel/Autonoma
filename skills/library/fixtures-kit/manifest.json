@@ -1,0 +1,4 @@
+{"id": "fixtures-kit", "name": "Schema-aware test data", "mode": "apply", "kind": "kit", "version": 1,
+ "summary": "src/fixtures.py: make(conn, table, **values) inserts a valid row, creating parent rows for foreign keys and respecting CHECK constraints. Used by generated tests and demo seeding.",
+ "keywords": ["test data", "fixtures", "factory", "sample rows", "seed", "foreign key", "tests"],
+ "files": [{"template": "template/fixtures.py", "path": "src/fixtures.py"}]}

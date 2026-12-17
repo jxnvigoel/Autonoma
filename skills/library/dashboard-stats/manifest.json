@@ -1,0 +1,46 @@
+{
+ "id": "dashboard-stats",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Dashboard with live counts",
+ "summary": "GET /api/v1/stats (signed-in) returns a count per schema table; src/static/dashboard.html shows stat cards and refreshes every 30 s, responsive, using the UI kit.",
+ "keywords": [
+  "dashboard",
+  "overview",
+  "stats",
+  "statistics",
+  "summary",
+  "kpi",
+  "metrics",
+  "home screen"
+ ],
+ "triggers": [
+  "\\bdashboard\\b",
+  "\\boverview (page|screen)\\b",
+  "\\bkpis?\\b",
+  "\\bstatistics\\b"
+ ],
+ "resolver": "tables",
+ "requires": [
+  "auth-kit",
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/stats.py",
+   "path": "src/routes/stats.py"
+  },
+  {
+   "template": "template/dashboard.html",
+   "path": "src/static/dashboard.html"
+  },
+  {
+   "template": "template/test_dashboard_stats.py",
+   "path": "tests/test_dashboard_stats.py"
+  }
+ ]
+}

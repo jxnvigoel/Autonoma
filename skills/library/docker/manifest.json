@@ -1,0 +1,45 @@
+{
+ "id": "docker",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Docker image and compose",
+ "summary": "Dockerfile (python:3.12-slim, non-root user, healthcheck on /health, data volume), docker-compose.yml (app + named volume for the SQLite data; optional Postgres service commented), .dockerignore.",
+ "keywords": [
+  "docker",
+  "container",
+  "dockerfile",
+  "compose",
+  "deploy",
+  "deployment",
+  "image",
+  "containerize",
+  "kubernetes"
+ ],
+ "triggers": [
+  "\\bdocker",
+  "\\bcontaineri[sz]",
+  "\\bcontainer image\\b",
+  "\\bdeploy(ment)?\\b"
+ ],
+ "requires": [],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/Dockerfile",
+   "path": "Dockerfile"
+  },
+  {
+   "template": "template/docker-compose.yml",
+   "path": "docker-compose.yml"
+  },
+  {
+   "template": "template/dockerignore",
+   "path": ".dockerignore"
+  },
+  {
+   "template": "template/test_docker_files.py",
+   "path": "tests/test_docker_files.py"
+  }
+ ]
+}

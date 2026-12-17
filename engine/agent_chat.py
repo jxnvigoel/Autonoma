@@ -10,9 +10,9 @@ import os
 import uuid
 import glob
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 router = APIRouter(tags=["agents"])
@@ -63,16 +63,18 @@ def _documents(session_dir: str, patterns: List[str]) -> str:
 
 
 @router.get("/agent/messages/{session_id}/{agent}")
-def get_agent_messages(session_id: str, agent: str):
+def get_agent_messages(session_id: str, agent: str, authorization: Annotated[Optional[str], Header()] = None):
     import main
+    main.office_auth.require_owner(session_id, main.office_auth.require_user(authorization))
     session_dir, thread_file = _paths(session_id, agent)
     return {"session_id": session_id, "agent": agent, "messages": main.load_json(thread_file, []),
             "has_documents": bool(_documents(session_dir, AGENTS[agent][2]))}
 
 
 @router.post("/agent/message")
-def agent_message(req: AgentMessageRequest):
+def agent_message(req: AgentMessageRequest, authorization: Annotated[Optional[str], Header()] = None):
     import main
+    main.office_auth.require_owner(req.session_id, main.office_auth.require_user(authorization))
     from llm_client import query_llm_with_meta
 
     text = (req.message or "").strip()

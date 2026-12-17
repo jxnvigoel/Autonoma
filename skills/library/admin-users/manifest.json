@@ -1,0 +1,40 @@
+{
+ "id": "admin-users",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Admin: users and roles",
+ "summary": "GET /api/v1/admin/users (admin only, paged, searchable by email) and PATCH /api/v1/admin/users/{id} {role}; 403 for other roles; an admin cannot remove their own admin role.",
+ "keywords": [
+  "admin",
+  "manage users",
+  "user management",
+  "roles",
+  "permissions",
+  "rbac",
+  "promote",
+  "role"
+ ],
+ "triggers": [
+  "\\b(manage|management of) users\\b",
+  "\\buser management\\b",
+  "\\bassign (a )?roles?\\b",
+  "\\badmin\\b.*\\busers?\\b",
+  "\\brole[- ]based\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/admin_users.py",
+   "path": "src/routes/admin_users.py"
+  },
+  {
+   "template": "template/test_admin_users.py",
+   "path": "tests/test_admin_users.py"
+  }
+ ]
+}

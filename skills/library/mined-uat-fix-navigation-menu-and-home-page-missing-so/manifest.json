@@ -1,0 +1,27 @@
+{
+ "id": "mined-uat-fix-navigation-menu-and-home-page-missing-so",
+ "name": "UAT fix: Navigation menu and home page missing, so a visitor cannot use the sit",
+ "mode": "guide",
+ "kind": "feature",
+ "version": 1,
+ "origin": "mined",
+ "summary": "Mined from ST-019: UAT fix: Navigation menu and home page missing, so a visitor cannot use the sit",
+ "keywords": [
+  "uat",
+  "fix",
+  "navigation",
+  "menu",
+  "home",
+  "page",
+  "missing",
+  "so",
+  "visitor",
+  "cannot",
+  "use",
+  "sit"
+ ],
+ "triggers": [],
+ "requires": [],
+ "covers_story": false,
+ "files": []
+}

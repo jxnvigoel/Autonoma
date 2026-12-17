@@ -25,6 +25,8 @@ import {
   apiUpdateLLMSettings,
   apiToggleLocalOnly,
 } from "../../lib/engine";
+import { BackupHostsPanel } from "./BackupHostsPanel";
+import { PrimaryProviderPanel } from "./PrimaryProviderPanel";
 
 interface LLMSettingsModalProps {
   isOpen: boolean;
@@ -272,12 +274,10 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
             <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-3 text-xs text-rose-700 dark:text-rose-300">
               <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <p className="font-bold">GROQ_API_KEY Missing from Environment</p>
+                <p className="font-bold">Groq key missing</p>
                 <p className="opacity-90">
-                  This project is set to use Groq, but no key is configured. Please add{" "}
-                  <code className="font-mono bg-rose-500/20 px-1 py-0.5 rounded">GROQ_API_KEY=gsk_...</code> to your{" "}
-                  <code className="font-mono bg-rose-500/20 px-1 py-0.5 rounded">.env</code> file, or toggle Local-Only mode
-                  below to run entirely on Ollama without cloud calls.
+                  This project is set to use Groq, but no key is saved. Add it in Settings &gt; API keys, or turn on
+                  Local-Only mode below to run entirely on Ollama without cloud calls.
                 </p>
               </div>
             </div>
@@ -359,6 +359,9 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({
                   </>
                 )}
               </div>
+
+              {!settings?.local_only && <PrimaryProviderPanel />}
+              {!settings?.local_only && <BackupHostsPanel />}
 
               {/* Role Configuration Table */}
               <div className="space-y-3">

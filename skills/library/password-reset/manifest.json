@@ -1,0 +1,42 @@
+{
+ "id": "password-reset",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Forgot password and reset",
+ "summary": "POST /api/v1/auth/password-reset (always 202, emails a one-time token valid 30 min to the outbox) and POST /api/v1/auth/password-reset/confirm {token, password}; tokens are hashed and single use; all sessions end after a reset.",
+ "keywords": [
+  "forgot password",
+  "reset password",
+  "password reset",
+  "recover account",
+  "change password"
+ ],
+ "triggers": [
+  "forgot(ten)? (the |their |my )?password",
+  "reset (the |their |my )?password",
+  "password reset",
+  "recover (the |their |my )?account"
+ ],
+ "requires": [
+  "auth-kit",
+  "mailer-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/password_reset.sql",
+   "path": "src/migrations/{{migration_no}}_password_reset.sql",
+   "migration": true
+  },
+  {
+   "template": "template/password_reset.py",
+   "path": "src/routes/password_reset.py"
+  },
+  {
+   "template": "template/test_password_reset.py",
+   "path": "tests/test_password_reset.py"
+  }
+ ]
+}

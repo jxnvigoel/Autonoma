@@ -152,7 +152,7 @@
     }
   },
   "parallel_calls": 3,
-  "build_parallelism_cloud": 2,
+  "build_parallelism_cloud": 5,
   "max_network_wait_s": 900,
   "allow_tier_downgrade": false,
   "local_first_roles": [
@@ -164,7 +164,7 @@
   "ollama_timeout_s": 1800,
   "ollama_keep_alive": "30m",
   "judge_max_rounds": 2,
-  "build_max_rounds": 2,
+  "build_max_rounds": 6,
   "build_max_rounds_note": "Developer attempts per story (developer run, CI, Tech Lead review) and QA rounds before the story escalates. Each attempt can use the developer's whole token cap.",
   "judge_max_rounds_note": "Judge rounds per Produce loop (PRD, architecture). A loop also stops as soon as a round scores no better than the best so far, and the best round's documents are kept.",
   "auto_resume": {
@@ -177,8 +177,152 @@
     "note": "A stage that was running when the engine stopped is started again at the next engine start. Only stages that continue from their saved progress are listed; a run older than max_age_hours waits for Run again."
   },
   "agent_run_token_floor": {
-    "dev": 80000,
-    "default": 30000,
-    "note": "Smallest token cap one agent run gets during the build (developers and DevOps; others), whatever the hiring estimate said. One developer model round costs about 4,000 tokens."
+    "dev": 160000,
+    "default": 60000,
+    "note": "Smallest token cap one agent run gets during the build (developers and DevOps; others), whatever the hiring estimate said. On OpenRouter one developer round is about 6,000-8,000 tokens (larger context), so 160,000 allows about 20 rounds, roughly $0.05 on Qwen3 Coder."
+  },
+  "mirrors_enabled": true,
+  "mirrors": [
+    {
+      "name": "nvidia",
+      "label": "NVIDIA NIM",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "key_env": "NVIDIA_API_KEY",
+      "models": {
+        "openai/gpt-oss-120b": "openai/gpt-oss-120b"
+      },
+      "plan": "free",
+      "limits": "about 40 requests/min; daily cap not published (may have retired this model)",
+      "signup": "https://build.nvidia.com"
+    },
+    {
+      "name": "cerebras",
+      "label": "Cerebras",
+      "base_url": "https://api.cerebras.ai/v1",
+      "key_env": "CEREBRAS_API_KEY",
+      "models": {
+        "openai/gpt-oss-120b": "gpt-oss-120b"
+      },
+      "plan": "trial",
+      "limits": "trial: about 1M tokens/day, 5 requests/min; card required",
+      "signup": "https://cloud.cerebras.ai"
+    },
+    {
+      "name": "cloudflare",
+      "label": "Cloudflare Workers AI",
+      "base_url": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+      "key_env": "CLOUDFLARE_API_TOKEN",
+      "extra_env": [
+        "CLOUDFLARE_ACCOUNT_ID"
+      ],
+      "models": {
+        "openai/gpt-oss-120b": "@cf/openai/gpt-oss-120b"
+      },
+      "plan": "free",
+      "limits": "10,000 neurons/day shared across models",
+      "signup": "https://dash.cloudflare.com"
+    },
+    {
+      "name": "sambanova",
+      "label": "SambaNova",
+      "base_url": "https://api.sambanova.ai/v1",
+      "key_env": "SAMBANOVA_API_KEY",
+      "models": {
+        "openai/gpt-oss-120b": "gpt-oss-120b"
+      },
+      "plan": "free",
+      "limits": "about 20 requests/day",
+      "signup": "https://cloud.sambanova.ai"
+    },
+    {
+      "name": "vercel",
+      "label": "Vercel AI Gateway",
+      "base_url": "https://ai-gateway.vercel.sh/v1",
+      "key_env": "AI_GATEWAY_API_KEY",
+      "models": {
+        "openai/gpt-oss-120b": "openai/gpt-oss-120b"
+      },
+      "plan": "free",
+      "limits": "small free monthly credit; lower limits than paid",
+      "signup": "https://vercel.com/ai-gateway"
+    },
+    {
+      "name": "fireworks",
+      "label": "Fireworks AI",
+      "base_url": "https://api.fireworks.ai/inference/v1",
+      "key_env": "FIREWORKS_API_KEY",
+      "models": {
+        "openai/gpt-oss-120b": "accounts/fireworks/models/gpt-oss-120b"
+      },
+      "plan": "trial",
+      "limits": "trial credit; 10 requests/min without a card",
+      "signup": "https://fireworks.ai"
+    },
+    {
+      "name": "baseten",
+      "label": "Baseten",
+      "base_url": "https://inference.baseten.co/v1",
+      "key_env": "BASETEN_API_KEY",
+      "models": {
+        "openai/gpt-oss-120b": "openai/gpt-oss-120b"
+      },
+      "plan": "trial",
+      "limits": "small signup credit; 15-120 requests/min",
+      "signup": "https://baseten.co"
+    },
+    {
+      "name": "scaleway",
+      "label": "Scaleway",
+      "base_url": "https://api.scaleway.ai/v1",
+      "key_env": "SCW_SECRET_KEY",
+      "models": {
+        "openai/gpt-oss-120b": "gpt-oss-120b"
+      },
+      "plan": "trial",
+      "limits": "trial quota (see Scaleway console)",
+      "signup": "https://console.scaleway.com"
+    }
+  ],
+  "mirrors_note": "Other hosts of the same open model. When Groq's quota for a model is used up (or it is busy), the call goes to the first mirror below that has a key in .env and is not resting, so quality stays the same. A mirror that hits its own limit rests until it frees up; a mirror that rejects the key or the model rests for a day. Order = preference. 'trial' hosts may bill once their credit ends if a card is attached. Add any OpenAI-compatible host the same way; {ENV_NAME} in base_url is filled from .env.",
+  "primary": {
+    "enabled": true,
+    "name": "openrouter",
+    "label": "OpenRouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "key_env": "OPENROUTER_API_KEY",
+    "signup": "https://openrouter.ai/keys",
+    "roles": {
+      "backend": "qwen/qwen3-coder",
+      "frontend": "qwen/qwen3-coder",
+      "fullstack": "qwen/qwen3-coder",
+      "engineer": "qwen/qwen3-coder",
+      "devops": "qwen/qwen3-coder",
+      "tech-lead": "qwen/qwen3-coder",
+      "judge": "qwen/qwen3-coder",
+      "pm": "deepseek/deepseek-v4-flash",
+      "ba": "deepseek/deepseek-v4-flash",
+      "designer": "deepseek/deepseek-v4-flash",
+      "architect": "deepseek/deepseek-v4-flash",
+      "qa": "deepseek/deepseek-v4-flash",
+      "perf": "deepseek/deepseek-v4-flash",
+      "scrum": "deepseek/deepseek-v4-flash",
+      "hr": "deepseek/deepseek-v4-flash",
+      "recruiter": "deepseek/deepseek-v4-flash",
+      "general": "deepseek/deepseek-v4-flash"
+    },
+    "default_model": "deepseek/deepseek-v4-flash",
+    "max_usd_per_day": 7.95,
+    "max_usd_total": 7.95,
+    "fallback_to_groq": true,
+    "note": "Main provider. Every call goes to the role's OpenRouter model: Qwen3 Coder writes, reviews and judges code; DeepSeek V4 Flash does planning, design, QA and the small roles. The Judge is on Qwen3 Coder, so it never grades documents written by its own model. Spending stops at max_usd_per_day and max_usd_total (OpenRouter's own cost figure per call). When OpenRouter refuses (no credit, cap reached, outage) and fallback_to_groq is true, the call goes to the Groq route instead of failing; set it to false to stop instead.",
+    "request_token_limit": 32000,
+    "reasoning": {
+      "deepseek/deepseek-v4-flash": {
+        "enabled": false
+      },
+      "qwen/qwen3-coder": {
+        "exclude": true
+      }
+    }
   }
 }

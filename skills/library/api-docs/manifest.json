@@ -1,0 +1,38 @@
+{
+ "id": "api-docs",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "API documentation page",
+ "summary": "src/static/api-docs.html renders the approved contract (docs/openapi.yaml, embedded as JSON at apply time): every path, method, parameters, auth and response codes, with a filter box.",
+ "keywords": [
+  "api docs",
+  "documentation",
+  "swagger",
+  "openapi",
+  "developer docs",
+  "reference"
+ ],
+ "triggers": [
+  "\\bapi (docs|documentation|reference)\\b",
+  "\\bswagger\\b",
+  "\\bdeveloper (docs|documentation|portal)\\b"
+ ],
+ "resolver": "openapi_json",
+ "requires": [
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/api-docs.html",
+   "path": "src/static/api-docs.html"
+  },
+  {
+   "template": "template/test_api_docs.py",
+   "path": "tests/test_api_docs.py"
+  }
+ ]
+}

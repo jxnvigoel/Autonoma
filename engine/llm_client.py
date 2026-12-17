@@ -21,6 +21,8 @@ import json
 import time
 import logging
 import threading
+import uuid
+from functools import wraps
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple, Callable
 
@@ -37,6 +39,7 @@ PRICING_FILE = os.path.join(PROJECT_ROOT, "config", "model_pricing.json")
 ROUTER_FILE = os.path.join(PROJECT_ROOT, "config", "model_router.json")
 RUNTIME_FILE = os.path.join(PROJECT_ROOT, "config", "runtime.json")
 FALLBACK_LOG_FILE = os.path.join(PROJECT_ROOT, "data", "llm_fallbacks.json")
+SPEND_FILE = os.path.join(PROJECT_ROOT, "data", "primary_spend.json")
 DATA_PROJECTS_DIR = os.path.join(PROJECT_ROOT, "data", "projects")
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
@@ -103,6 +106,10 @@ class DailyQuotaError(Exception):
     def __init__(self, message: str, retry_s: Optional[float]):
         super().__init__(message)
         self.retry_s = retry_s
+
+
+class MirrorRejectedError(Exception):
+    """A backup host refused the key, the model or payment; it rests for a day."""
 
 
 class BudgetExhaustedError(Exception):
@@ -211,6 +218,13 @@ class RateTracker:
         with self._lock:
             self._get(model)["blocked_until"] = max(self._get(model)["blocked_until"], time.time() + seconds)
 
+    def forget(self, provider: str) -> None:
+        """A provider got a new key: limits and rests learned with the old one no longer apply."""
+        with self._lock:
+            for name in list(self._models):
+                if (name.split(":", 1)[0] if ":" in name else "groq") == provider:
+                    del self._models[name]
+
     def update_from_headers(self, model: str, headers: Any) -> None:
         with self._lock:
             st = self._get(model)
@@ -289,6 +303,30 @@ def strip_reasoning(text: str) -> str:
     return out.strip()
 
 
+def _track_query(fn):
+    """Pair activity events for one query, including nested and failed calls."""
+    @wraps(fn)
+    def wrapped(self, *args, **kwargs):
+        previous_context = getattr(self._current, "context", None)
+        previous_call = getattr(self._current, "call", {})
+        context = {"id": uuid.uuid4().hex, "started": False, "finished": False}
+        self._current.context = context
+        self._current.call = {}
+        try:
+            return fn(self, *args, **kwargs)
+        except BaseException:
+            if context["started"] and not context["finished"]:
+                try:
+                    self._notify("error")
+                except Exception:
+                    logger.debug("Failed to notify query error", exc_info=True)
+            raise
+        finally:
+            self._current.context = previous_context
+            self._current.call = previous_call
+    return wrapped
+
+
 class LLMClient:
     def __init__(self):
         self._lock = threading.Lock()
@@ -334,6 +372,13 @@ class LLMClient:
         if (key.startswith("'") and key.endswith("'")) or (key.startswith('"') and key.endswith('"')):
             key = key[1:-1].strip()
         return key
+
+    def key_changed(self, provider: str) -> None:
+        self.rates.forget(provider)
+        if provider == "groq":
+            self._cached_groq_models = None
+        else:
+            self._primary_error = ""
 
     def is_groq_configured(self) -> bool:
         key = self.get_api_key()
@@ -541,6 +586,9 @@ class LLMClient:
         """
         if self._fake_responder is not None:
             return None
+        if self.cloud_allowed(session_id) and self.primary_endpoint(role):
+            # The main paid provider takes large requests; its cap only bounds the cost of one call.
+            return int((self.router.get("primary") or {}).get("request_token_limit", 32000))
         route = self.resolve_route(role, session_id)
         if route.get("provider") != "groq" or not route.get("model"):
             return None
@@ -607,10 +655,17 @@ class LLMClient:
 
     def _notify(self, phase: str, **call: Any) -> None:
         """Tells listeners a call started, is waiting (rate limit / network), or finished ("done")."""
+        context = getattr(self._current, "context", None)
+        if phase in ("waiting", "error"):
+            call = {**getattr(self._current, "call", {}), **call}
+        if context:
+            call["call_id"] = context["id"]
+            if phase == "start":
+                context["started"] = True
+            elif phase in ("done", "error"):
+                context["finished"] = True
         if phase == "start":
             self._current.call = call
-        elif phase == "waiting":
-            call = {**getattr(self._current, "call", {}), **call}
         for listener in list(self._call_listeners):
             try:
                 listener({"phase": phase, **call})
@@ -658,12 +713,14 @@ class LLMClient:
             guard = check_budget_guard(session_id)
         except Exception as e:
             logger.warning(f"Budget guard unavailable for {session_id}: {e}")
-            return
+            raise BudgetExhaustedError("Budget accounting is unavailable, so this call was not made: "
+                                       "the project's spend could not be checked.") from e
         if guard.get("pause_100"):
             raise BudgetExhaustedError(guard.get("message", "Budget exhausted (Handbook 26.4)."))
 
     # ------------------------------------------------------------ execution
 
+    @_track_query
     def query(
         self,
         prompt: str,
@@ -718,10 +775,53 @@ class LLMClient:
         if provider == "none" or not model:
             raise NoLocalModelError(route.get("downgrade_note") or "No local model installed.")
 
-        self._notify("start", session_id=session_id, role=role_key, task_id=task_id, provider=provider, model=model)
+        primary = None
+        if provider not in ("fake", "ollama") and not (force_provider or force_model) and self.cloud_allowed(session_id):
+            primary = self.primary_endpoint(role_key)
+        primary_result: Optional[Dict[str, Any]] = None
+        if primary:
+            self._notify("start", session_id=session_id, role=role_key, task_id=task_id, provider=primary["name"],
+                         model=primary["model_id"])
+            try:
+                primary_result = self._execute_groq_call(prompt, system, primary["model_id"], temp, max_tok,
+                                                         role=role_key, effort=None, endpoint=primary)
+                self._add_spend(float(primary_result.get("cost_usd") or 0.0))
+                self._primary_error = ""
+            except Exception as e:
+                self._primary_error = str(e)[:300]
+                # One model of the provider busy (HTTP 429, "rate-limited upstream") is not the provider down: the
+                # call goes to the provider's default model first, so a rate limit on the coding model does not
+                # drop the whole build onto the free route (whose daily quota may be gone too).
+                alt = (self.router.get("primary") or {}).get("default_model")
+                busy = re.search(r"\b429\b|rate.?limit", str(e), re.I)
+                if busy and alt and alt != primary["model_id"]:
+                    try:
+                        other = dict(primary, model_id=alt, rate_key="%s:%s" % (primary["name"], alt))
+                        primary_result = self._execute_groq_call(prompt, system, alt, temp, max_tok, role=role_key,
+                                                                 effort=None, endpoint=other)
+                        self._add_spend(float(primary_result.get("cost_usd") or 0.0))
+                        self._primary_error = ""
+                        logger.warning(f"{primary['label']} {primary['model_id']} is rate-limited for {role_key}; "
+                                       f"used {alt}")
+                        primary = other
+                    except Exception as e2:
+                        self._primary_error = str(e2)[:300]
+                        primary_result = None
+                if primary_result is None:
+                    if not (self.router.get("primary") or {}).get("fallback_to_groq", True):
+                        raise
+                    logger.warning(f"{primary['label']} {primary['model_id']} failed for {role_key} "
+                                   f"({self._primary_error[:200]}); using the Groq route")
+        if primary_result is None:
+            self._notify("start", session_id=session_id, role=role_key, task_id=task_id, provider=provider, model=model)
         fallback_triggered = False
         result: Dict[str, Any]
-        if provider == "fake":
+        if primary_result is not None:
+            result = primary_result
+            provider, model = primary["name"], primary["model_id"]
+            if role_key == "judge":  # the Judge runs on the strongest model of the provider
+                judge_info.update({"judge_weaker_than_author": False, "judge_generator_model": None})
+        elif provider == "fake":
             result = self._execute_fake_call(prompt, system, role_key, task_id)
         elif provider == "groq":
             failed: List[str] = []
@@ -730,6 +830,11 @@ class LLMClient:
             tier = route.get("actual_tier")
             quota_hits = 0
             while provider == "groq":
+                if self.rates.wait_needed(model, est_in, self.rates.max_output(model, max_tok)) > 1.0:
+                    # Groq cannot take this model now: the same model on a backup host keeps the quality.
+                    result = self._try_mirrors(model, prompt, system, temp, max_tok, role_key, reasoning_effort, est_in)
+                    if result:
+                        break
                 model, planned_wait = self._plan_cloud_model(role_key, session_id, model, tier, est_in, max_tok, failed)
                 if planned_wait > 0:
                     self._notify("waiting", session_id=session_id, role=role_key, task_id=task_id, provider=provider,
@@ -743,6 +848,9 @@ class LLMClient:
                 except GroqKeyMissingError:
                     raise
                 except DailyQuotaError as e:
+                    result = self._try_mirrors(model, prompt, system, temp, max_tok, role_key, reasoning_effort, est_in)
+                    if result:
+                        break
                     quota_hits += 1
                     max_wait = float(self.router.get("max_quota_wait_s", 600))
                     nxt, wait = self._plan_cloud_model(role_key, session_id, model, tier, est_in, max_tok, failed)
@@ -772,6 +880,9 @@ class LLMClient:
                     provider, model = "ollama", local["model"]
                     result = self._execute_ollama_call(prompt, system, model, temp, max_tok)
                 except Exception as e:
+                    result = self._try_mirrors(model, prompt, system, temp, max_tok, role_key, reasoning_effort, est_in)
+                    if result:
+                        break
                     failed.append(model)
                     nxt = self.resolve_route(role_key, session_id, exclude_models=failed)
                     if nxt["provider"] == "groq" and len(failed) < 3:
@@ -785,6 +896,8 @@ class LLMClient:
                     fallback_triggered = True
                     provider, model = "ollama", local["model"]
                     result = self._execute_ollama_call(prompt, system, model, temp, max_tok)
+            if not fallback_triggered and result.get("provider") not in (None, "groq"):
+                provider = result["provider"]  # a backup host answered; the ledger names it
             if failed and not fallback_triggered:
                 result["cloud_models_skipped"] = failed  # another cloud model of the router answered
             if not fallback_triggered and model != route.get("model"):
@@ -815,6 +928,130 @@ class LLMClient:
         self._notify("done", session_id=session_id, role=role_key, task_id=task_id, provider=provider, model=model,
                      usage=result["usage"], latency_ms=result.get("request_ms", 0), is_degraded=result["is_degraded"])
         return result
+
+    # ------------------------------------------------------------ main paid provider (router "primary")
+
+    def _spend(self) -> Dict[str, Any]:
+        data = _load_json_file(SPEND_FILE, {})
+        return {"total": float(data.get("total", 0.0)), "days": dict(data.get("days", {}))}
+
+    def _add_spend(self, usd: float) -> None:
+        if not usd:
+            return
+        with self._lock:
+            data = self._spend()
+            today = datetime.now().strftime("%Y-%m-%d")
+            data["total"] = round(data["total"] + usd, 6)
+            data["days"][today] = round(float(data["days"].get(today, 0.0)) + usd, 6)
+            os.makedirs(os.path.dirname(SPEND_FILE), exist_ok=True)
+            with open(SPEND_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+
+    def primary_endpoint(self, role: str) -> Optional[Dict[str, Any]]:
+        """
+        The role's model on the main paid provider, or None when it is off, has no key, or a spending cap is
+        reached (the caller then uses the Groq route).
+        """
+        cfg = self.router.get("primary") or {}
+        if not cfg.get("enabled"):
+            return None
+        key = os.environ.get(cfg.get("key_env", ""), "").strip()
+        if not key:
+            return None
+        spend = self._spend()
+        today = float(spend["days"].get(datetime.now().strftime("%Y-%m-%d"), 0.0))
+        if spend["total"] >= float(cfg.get("max_usd_total", 1e9)) or today >= float(cfg.get("max_usd_per_day", 1e9)):
+            self._primary_error = (f"spending cap reached (today ${today:.2f} of ${cfg.get('max_usd_per_day')}, "
+                                   f"total ${spend['total']:.2f} of ${cfg.get('max_usd_total')})")
+            return None
+        model = (cfg.get("roles") or {}).get(role) or cfg.get("default_model")
+        if not model:
+            return None
+        name = cfg.get("name", "primary")
+        return {"name": name, "label": cfg.get("label", name), "base_url": cfg.get("base_url", "").rstrip("/"),
+                "key": key, "model_id": model, "rate_key": f"{name}:{model}", "plan": "paid"}
+
+    def primary_status(self) -> Dict[str, Any]:
+        """Main provider for the UI: key present, models per role, spending against the caps. Never the key."""
+        cfg = self.router.get("primary") or {}
+        spend = self._spend()
+        today = float(spend["days"].get(datetime.now().strftime("%Y-%m-%d"), 0.0))
+        roles = cfg.get("roles") or {}
+        models: Dict[str, List[str]] = {}
+        for r, m in roles.items():
+            models.setdefault(m, []).append(r)
+        resting = max([self.rates.wait_needed(f"{cfg.get('name', 'primary')}:{m}", 0, 0) for m in models] or [0.0])
+        return {"enabled": bool(cfg.get("enabled")), "name": cfg.get("name", ""), "label": cfg.get("label", ""),
+                "key_env": cfg.get("key_env", ""), "signup": cfg.get("signup", ""),
+                "configured": bool(os.environ.get(cfg.get("key_env", ""), "").strip()),
+                "models": [{"model": m, "roles": rs} for m, rs in models.items()],
+                "spent_today": round(today, 4), "spent_total": round(spend["total"], 4),
+                "max_usd_per_day": cfg.get("max_usd_per_day"), "max_usd_total": cfg.get("max_usd_total"),
+                "fallback_to_groq": bool(cfg.get("fallback_to_groq", True)), "resting_s": round(resting),
+                "last_error": getattr(self, "_primary_error", "") or ""}
+
+    # ------------------------------------------------------------ backup hosts (mirrors)
+
+    def mirror_endpoints(self, model: str) -> List[Dict[str, Any]]:
+        """
+        Other hosts of the same model (router "mirrors"), in preference order, that have their key(s) in the
+        environment. Same model means the same quality: only the host changes, so a used-up Groq quota does
+        not stop the build or push it to a weaker model.
+        """
+        if not self.router.get("mirrors_enabled", True):
+            return []
+        out = []
+        for m in self.router.get("mirrors", []) or []:
+            wire = (m.get("models") or {}).get(model)
+            key = os.environ.get(m.get("key_env", ""), "").strip()
+            if not wire or not key or any(not os.environ.get(e, "").strip() for e in m.get("extra_env", []) or []):
+                continue
+            base = re.sub(r"\{([A-Z0-9_]+)\}", lambda g: os.environ.get(g.group(1), "").strip(), m.get("base_url", ""))
+            out.append({"name": m["name"], "label": m.get("label", m["name"]), "base_url": base.rstrip("/"),
+                        "key": key, "model_id": wire, "rate_key": f"{m['name']}:{wire}", "plan": m.get("plan", "free")})
+        return out
+
+    def _try_mirrors(self, model: str, prompt: str, system: Optional[str], temp: float, max_tok: int,
+                     role: str, effort: Optional[str], est_in: int) -> Optional[Dict[str, Any]]:
+        """First backup host of `model` that answers, or None. A host that fails rests and is skipped."""
+        errors = getattr(self, "_mirror_errors", None)
+        if errors is None:
+            errors = self._mirror_errors = {}
+        for ep in self.mirror_endpoints(model):
+            rk = ep["rate_key"]
+            if self.rates.wait_needed(rk, est_in, self.rates.max_output(rk, max_tok)) > 1.0:
+                continue
+            try:
+                res = self._execute_groq_call(prompt, system, model, temp, self.rates.max_output(rk, max_tok),
+                                              role=role, effort=effort, endpoint=ep)
+                errors.pop(ep["name"], None)
+                logger.info(f"{role}: {model} answered by backup host {ep['label']}")
+                return res
+            except GroqKeyMissingError:
+                raise
+            except Exception as e:
+                if self.rates.wait_needed(rk, 0, 0) <= 1.0:
+                    self.rates.block(rk, 300)  # unknown failure: rest briefly
+                errors[ep["name"]] = str(e)[:300]
+                logger.warning(f"backup host {ep['label']} failed for {model}: {str(e)[:200]}")
+        return None
+
+    def mirror_status(self) -> List[Dict[str, Any]]:
+        """Every configured backup host for the UI: key present, resting time, last error. Never the key."""
+        errors = getattr(self, "_mirror_errors", {}) or {}
+        out = []
+        for m in self.router.get("mirrors", []) or []:
+            key_env = m.get("key_env", "")
+            missing = [e for e in [key_env] + list(m.get("extra_env", []) or []) if not os.environ.get(e, "").strip()]
+            resting = 0.0
+            for model, wire in (m.get("models") or {}).items():
+                resting = max(resting, self.rates.wait_needed(f"{m['name']}:{wire}", 0, 0))
+            out.append({"name": m["name"], "label": m.get("label", m["name"]), "plan": m.get("plan", "free"),
+                        "limits": m.get("limits", ""), "signup": m.get("signup", ""), "key_env": key_env,
+                        "extra_env": m.get("extra_env", []) or [], "configured": not missing, "missing": missing,
+                        "models": list((m.get("models") or {}).keys()), "resting_s": round(resting),
+                        "last_error": errors.get(m["name"], "")})
+        return out
 
     def _plan_cloud_model(self, role: str, session_id: Optional[str], model: str, tier: Optional[str],
                           est_in: int, max_tok: int, failed: List[str]) -> Tuple[str, float]:
@@ -865,16 +1102,35 @@ class LLMClient:
         return cfg.get("by_tier", {}).get(tier)
 
     def _execute_groq_call(self, prompt: str, system: Optional[str], model: str, temperature: float,
-                           max_tokens: int, role: str = "general", effort: Optional[str] = None) -> Dict[str, Any]:
-        """Groq chat completion with pacing and backoff. Only reachable while cloud is enabled."""
+                           max_tokens: int, role: str = "general", effort: Optional[str] = None,
+                           endpoint: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        OpenAI-compatible chat completion with pacing and backoff. Only reachable while cloud is enabled.
+        Without `endpoint` it calls Groq; with one (a backup host from mirror_endpoints) it calls that host
+        for the same model and fails fast, so the caller can move on to the next host.
+        """
         if not self.cloud_enabled():
             raise RuntimeError("Cloud is disabled; refusing to contact Groq.")
-        api_key = self.get_api_key()
+        mirror = endpoint is not None
+        if mirror:
+            api_key, base_url, label = endpoint["key"], endpoint["base_url"], endpoint["label"]
+            rk, wire_model, prov = endpoint["rate_key"], endpoint["model_id"], endpoint["name"]
+        else:
+            api_key, base_url, label, rk, wire_model, prov = self.get_api_key(), GROQ_BASE_URL, "Groq", model, model, "groq"
         if not api_key:
             raise GroqKeyMissingError("GROQ_API_KEY is missing. Set it in .env or keep cloud disabled.")
+        host = re.sub(r"^https?://([^/:]+).*$", r"\1", base_url)
+        free = mirror and endpoint.get("plan", "free") in ("free", "trial")
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-        payload = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+        payload = {"model": wire_model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+        if mirror and "openrouter.ai" in base_url:
+            payload["usage"] = {"include": True}  # OpenRouter then reports the real cost of the call
+            # Per-model reasoning setting (router primary.reasoning): a thinking model can otherwise spend the
+            # whole answer budget on hidden reasoning and return nothing.
+            reasoning = ((self.router.get("primary") or {}).get("reasoning") or {}).get(wire_model)
+            if reasoning:
+                payload["reasoning"] = reasoning
         # A caller may lower effort for mechanical output (YAML/SQL fragments); otherwise the role's tier decides.
         tier_effort = self.reasoning_effort_for(model, role)
         if tier_effort:
@@ -883,30 +1139,47 @@ class LLMClient:
         wait_s = 0.0  # per-model limits are planned by RateTracker; no global gap between different models
 
         backoffs = [5.0, 15.0, 30.0, 45.0]
-        max_retries = 4
+        # A free backup host fails fast (the next host is tried); the paid main provider is retried like Groq,
+        # since its 429s are short upstream overloads ("temporarily rate-limited upstream, retry shortly").
+        max_retries = 1 if (mirror and endpoint.get("plan") != "paid") else 4
         for attempt in range(max_retries + 1):
             try:
                 t0 = time.time()
-                res = requests.post(f"{GROQ_BASE_URL}/chat/completions", headers=headers,
+                res = requests.post(f"{base_url}/chat/completions", headers=headers,
                                     json={k: v for k, v in payload.items() if not k.startswith("_")}, timeout=90)
                 request_ms = int((time.time() - t0) * 1000)
-                self.rates.update_from_headers(model, res.headers)
+                self.rates.update_from_headers(rk, res.headers)
 
+                if mirror and res.status_code in (401, 402, 403, 404):
+                    self.rates.block(rk, 86400)
+                    raise MirrorRejectedError(f"{label} HTTP {res.status_code}: {res.text[:200]}")
+                if mirror and res.status_code == 400 and "reasoning" in res.text.lower() and \
+                        ("reasoning_effort" in payload or "reasoning" in payload):
+                    payload.pop("reasoning_effort", None)  # this host or model does not take the parameter
+                    payload.pop("reasoning", None)
+                    continue
                 if res.status_code == 429:
-                    self.rates.learn_from_429(model, res.text)
-                    payload["max_tokens"] = self.rates.max_output(model, payload["max_tokens"])
-                    if "tokens per day" in res.text or "TPD" in res.text or "requests per day" in res.text:
-                        retry_s = parse_retry_seconds(res.text, res.headers.get("retry-after"))
-                        self.rates.block(model, (retry_s or 600) + 2)
-                        # The caller moves the work to another model of the tier, or waits if none has quota.
-                        raise DailyQuotaError(f"Groq daily quota for {model} used up: {res.text[:300]}", retry_s)
+                    self.rates.learn_from_429(rk, res.text)
+                    payload["max_tokens"] = self.rates.max_output(rk, payload["max_tokens"])
+                    retry_s = parse_retry_seconds(res.text, res.headers.get("retry-after"))
+                    low = res.text.lower()
+                    transient = "retry shortly" in low or "temporarily" in low
+                    daily = not transient and ("tokens per day" in low or "tpd" in low or "requests per day" in low
+                                               or (mirror and ("day" in low or "daily" in low or "quota" in low
+                                                               or "credit" in low or (retry_s or 0) > 60)))
+                    if daily:
+                        self.rates.block(rk, (retry_s or (3600 if mirror else 600)) + 2)
+                        # The caller moves the work to a backup host or another model of the tier, or waits.
+                        raise DailyQuotaError(f"{label} daily quota for {model} used up: {res.text[:300]}", retry_s)
                     wait = backoffs[min(attempt, len(backoffs) - 1)]
                     m_msg = re.search(r"try again in ([0-9.]+)s", res.text)
                     if m_msg:
                         wait = max(float(m_msg.group(1)) + 0.5, wait)
                     if wait > 45.0 or attempt >= max_retries:
-                        raise LLMRateLimitExhaustedError(f"Groq HTTP 429: {res.text}")
-                    self._notify("waiting", reason="Groq rate limit (429)", wait_s=round(wait))
+                        if mirror:
+                            self.rates.block(rk, max(wait, 60.0))
+                        raise LLMRateLimitExhaustedError(f"{label} HTTP 429: {res.text[:300]}")
+                    self._notify("waiting", reason=f"{label} rate limit (429)", wait_s=round(wait))
                     time.sleep(wait)
                     wait_s += wait
                     continue
@@ -918,6 +1191,11 @@ class LLMClient:
                     continue
                 if res.status_code == 401:
                     raise GroqKeyMissingError("Groq API key is invalid or unauthorized (HTTP 401).")
+                if mirror and res.status_code == 400 and ("model" in res.text.lower() and
+                                                          ("not found" in res.text.lower() or "does not exist" in res.text.lower()
+                                                           or "not a valid model" in res.text.lower())):
+                    self.rates.block(rk, 86400)
+                    raise MirrorRejectedError(f"{label} does not serve {wire_model}: {res.text[:200]}")
                 if res.status_code == 400 and "tool_use_failed" in res.text:
                     # gpt-oss sometimes calls its built-in tools (repo_browser.*) although none are offered.
                     # The attempted call is the model's real answer: hand it on as text so the agent runtime
@@ -929,11 +1207,11 @@ class LLMClient:
                     if failed.strip():
                         p_tok = (len(system or "") + len(prompt)) // 4
                         c_tok = max(1, len(failed) // 4)
-                        self.rates.record_call(model, c_tok)
-                        return {"text": failed, "provider": "groq", "model": model, "stop": "end",
+                        self.rates.record_call(rk, c_tok)
+                        return {"text": failed, "provider": prov, "model": model, "stop": "end",
                                 "usage": {"prompt_tokens": p_tok, "completion_tokens": c_tok,
                                           "total_tokens": p_tok + c_tok},
-                                "cost_usd": calculate_cost_usd(model, p_tok, c_tok, provider="groq"),
+                                "cost_usd": 0.0 if free else calculate_cost_usd(model, p_tok, c_tok, provider="groq"),
                                 "request_ms": request_ms, "wait_ms": int(wait_s * 1000), "raw_response": {},
                                 "recovered_tool_call": True}
                 if res.status_code != 200:
@@ -941,7 +1219,7 @@ class LLMClient:
                         time.sleep(backoffs[attempt])
                         wait_s += backoffs[attempt]
                         continue
-                    raise RuntimeError(f"Groq returned HTTP {res.status_code}: {res.text}")
+                    raise RuntimeError(f"{label} returned HTTP {res.status_code}: {res.text[:500]}")
 
                 data = res.json()
                 choice = data.get("choices", [{}])[0]
@@ -950,12 +1228,12 @@ class LLMClient:
                 usage = data.get("usage", {})
                 if raw_content.strip() and not content.strip() and not payload.get("_grown"):
                     # A thinking model (qwen3) spent its whole answer inside <think>: give it room once.
-                    payload["max_tokens"] = self.rates.max_output(model, int(payload["max_tokens"] * 2))
+                    payload["max_tokens"] = self.rates.max_output(rk, int(payload["max_tokens"] * 2))
                     payload["_grown"] = True
                     continue
                 if not content.strip() and choice.get("finish_reason") == "length":
                     reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-                    bigger = self.rates.max_output(model, int(payload["max_tokens"] * 2.5))
+                    bigger = self.rates.max_output(rk, int(payload["max_tokens"] * 2.5))
                     if reasoning and bigger > payload["max_tokens"] and not payload.get("_grown"):
                         # Hidden reasoning used the whole budget: give the same model room once.
                         logger.warning(f"{model} used {reasoning} reasoning tokens of {payload['max_tokens']}; retrying with {bigger}")
@@ -965,13 +1243,23 @@ class LLMClient:
                                        f"was used up{' by ' + str(reasoning) + ' reasoning tokens' if reasoning else ''}")
                 p_tok = usage.get("prompt_tokens", len(prompt) // 4)
                 c_tok = usage.get("completion_tokens", len(content) // 4)
-                self.rates.record_call(model, c_tok)
-                return {"text": content, "provider": "groq", "model": model,
+                self.rates.record_call(rk, c_tok)
+                reported = usage.get("cost")
+                if mirror and not free and isinstance(reported, (int, float)):
+                    return {"text": content, "provider": prov, "model": model, "host": label,
+                            "stop": "max_tokens" if choice.get("finish_reason") == "length" else "end",
+                            "usage": {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok},
+                            "cost_usd": round(float(reported), 6),
+                            "request_ms": request_ms, "wait_ms": int(wait_s * 1000), "raw_response": data}
+                return {"text": content, "provider": prov, "model": model, "host": label,
                         "stop": "max_tokens" if choice.get("finish_reason") == "length" else "end",
                         "usage": {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok},
-                        "cost_usd": calculate_cost_usd(model, p_tok, c_tok, provider="groq"),
+                        "cost_usd": 0.0 if free else calculate_cost_usd(model, p_tok, c_tok, provider="groq"),
                         "request_ms": request_ms, "wait_ms": int(wait_s * 1000), "raw_response": data}
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+                if mirror:
+                    self.rates.block(rk, 300)
+                    raise TimeoutError(f"{label} unreachable: {e}")
                 if isinstance(e, requests.exceptions.ConnectionError) and not network_available("api.groq.com"):
                     # The machine is offline (asleep, Wi-Fi dropped): wait for the network instead of handing
                     # the work to a much weaker local model.

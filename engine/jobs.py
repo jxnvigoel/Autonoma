@@ -85,6 +85,8 @@ def on_llm_call(call: Dict[str, Any]) -> None:
     entry = {"at": _now(), "phase": phase, "role": call.get("role"), "task_id": call.get("task_id"),
              "label": describe_task(call.get("task_id"), call.get("role")),
              "model": call.get("model"), "provider": call.get("provider")}
+    call_id = str(call.get("call_id") or f"legacy:{entry['task_id'] or entry['role'] or 'unknown'}")
+    entry["call_id"] = call_id
     if phase == "done":
         entry.update({"tokens": (call.get("usage") or {}).get("total_tokens"), "ms": call.get("latency_ms")})
     elif phase == "waiting":
@@ -95,10 +97,16 @@ def on_llm_call(call: Dict[str, Any]) -> None:
             rec = _records[key]
             rec.setdefault("activity", []).append(entry)
             del rec["activity"][:-ACTIVITY_KEEP]
+            active = rec.setdefault("active_calls", {})
+            if not isinstance(active, dict):
+                active = rec["active_calls"] = {}
             if phase in ("start", "waiting"):
+                active.pop(call_id, None)
+                active[call_id] = entry
                 rec["current"] = entry
-            elif rec.get("current", {}).get("task_id") == entry["task_id"]:
-                rec["current"] = None
+            elif phase in ("done", "error"):
+                active.pop(call_id, None)
+                rec["current"] = next(reversed(active.values()), None)
             stats = rec.setdefault("stats", {"calls": 0, "tokens": 0})
             if phase == "done":
                 stats["calls"] += 1
@@ -148,7 +156,8 @@ def _read(session_id: str, kind: str) -> Optional[Dict[str, Any]]:
         if record.get("status") == "running" and not (t and t.is_alive()):
             # The engine restarted while this ran: say so instead of pretending it is still running.
             record.update({"status": "interrupted", "finished_at": _now(),
-                           "error": "The engine stopped while this was running; start it again."})
+                           "error": "The engine stopped while this was running; start it again.",
+                           "current": None, "active_calls": {}})
             _write(session_id, kind, record)
         return record
 
@@ -175,7 +184,7 @@ def start(session_id: str, kind: str) -> Dict[str, Any]:
         if t and t.is_alive():
             return status(session_id, kind, include_result=False)  # already running: attach, do not duplicate
         record = {"kind": kind, "session_id": session_id, "status": "running", "started_at": _now(),
-                  "finished_at": None, "error": None, "result": None, "current": None, "activity": [],
+                  "finished_at": None, "error": None, "result": None, "current": None, "active_calls": {}, "activity": [],
                   "stats": {"calls": 0, "tokens": 0}}
         path = _path(session_id, kind)  # fixed now, so the final status lands next to the running one
         _write(session_id, kind, record, path)
@@ -193,8 +202,9 @@ def start(session_id: str, kind: str) -> Dict[str, Any]:
                 logger.exception(f"job {key} failed")
                 record.update({"status": "failed", "finished_at": _now(), "error": f"{type(e).__name__}: {e}",
                                "trace": traceback.format_exc()[-2000:]})
-            record["current"] = None
             with _lock:
+                record["current"] = None
+                record["active_calls"] = {}
                 _records.pop(key, None)
                 _paths.pop(key, None)
                 try:

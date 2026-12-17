@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MessageSquare, Code2, LayoutDashboard, FolderOpen, Sliders, BookOpen, UserCircle2, LogIn, ListChecks, Settings, ChevronDown } from "lucide-react";
+import { MessageSquare, Code2, LayoutDashboard, FolderOpen, Sliders, BookOpen, UserCircle2, LogIn, KeyRound, ListChecks, Settings, ChevronDown } from "lucide-react";
 import { useChecklist } from "./office/CompanyChecklist";
 import { StatusBadge } from "./StatusBadge";
 import { ThemeToggle } from "./ThemeToggle";
@@ -126,6 +126,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
         <SettingsMenu
           model={routeLabel(routes?.roles["pm"])}
           onOpenSettings={openSettings}
+          onOpenKeys={nav?.openKeys}
           onOpenSkills={openSkills}
         />
         <StatusBadge status={status} isChecking={isChecking} onRefresh={refresh} />
@@ -148,9 +149,10 @@ export const Header: React.FC<HeaderProps> = (props) => {
 };
 
 /** Settings that are rarely changed live behind one menu, so the top bar stays short. */
-const SettingsMenu: React.FC<{ model: string; onOpenSettings?: () => void; onOpenSkills?: () => void }> = ({
+const SettingsMenu: React.FC<{ model: string; onOpenSettings?: () => void; onOpenKeys?: () => void; onOpenSkills?: () => void }> = ({
   model,
   onOpenSettings,
+  onOpenKeys,
   onOpenSkills,
 }) => {
   const [open, setOpen] = useState(false);
@@ -184,6 +186,13 @@ const SettingsMenu: React.FC<{ model: string; onOpenSettings?: () => void; onOpe
             <span>
               <span className="block text-[13px] font-semibold text-brand-headline">AI models</span>
               <span className="block text-xs text-brand-muted">Providers and which model each agent uses. Now: {model}</span>
+            </span>
+          </button>
+          <button type="button" role="menuitem" disabled={!onOpenKeys} className={item} onClick={() => { setOpen(false); onOpenKeys?.(); }}>
+            <KeyRound className="w-4 h-4 mt-0.5 text-brand-accent shrink-0" />
+            <span>
+              <span className="block text-[13px] font-semibold text-brand-headline">API keys</span>
+              <span className="block text-xs text-brand-muted">Add, replace or remove your AI service keys</span>
             </span>
           </button>
           <button type="button" role="menuitem" disabled={!onOpenSkills} className={item} onClick={() => { setOpen(false); onOpenSkills?.(); }}>

@@ -172,8 +172,12 @@ class AgentChatTest(unittest.TestCase):
             prompts.append((role, prompt, system))
             return "We use SQLite [ADR-002].", {"model": "fake", "provider": "test"}
 
+        import auth
         import llm_client
-        with mock.patch.object(main, "DATA_PROJECTS_DIR", tmp), mock.patch.object(llm_client, "query_llm_with_meta", side_effect=fake):
+        # An empty accounts database: login is covered by test_agent_chat_access.py.
+        with mock.patch.object(auth, "DEFAULT_DB_PATH", os.path.join(tmp, "office.db")), \
+                mock.patch.object(auth, "DATA_PROJECTS_DIR", tmp), \
+                mock.patch.object(main, "DATA_PROJECTS_DIR", tmp), mock.patch.object(llm_client, "query_llm_with_meta", side_effect=fake):
             c = TestClient(main.app)
             r = c.post("/agent/message", json={"session_id": "p1", "agent": "architect", "message": "Which database?"})
             self.assertEqual(r.status_code, 200)

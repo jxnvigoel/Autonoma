@@ -1,0 +1,34 @@
+{
+ "id": "ui-kit",
+ "mode": "apply",
+ "kind": "kit",
+ "version": 1,
+ "name": "UI kit: design system and API client",
+ "summary": "src/static/ui.css (tokens, light/dark, layout, nav, cards, tables, forms, buttons, badges, toasts, skeleton loaders, responsive, focus rings, reduced motion) and src/static/api.js (fetch wrapper with bearer token, Problem Details errors, toast, table renderer, cursor paging, form helpers, escaping).",
+ "keywords": [
+  "ui",
+  "css",
+  "design system",
+  "styles",
+  "theme",
+  "dark mode",
+  "responsive",
+  "frontend",
+  "javascript",
+  "fetch",
+  "api client",
+  "table",
+  "toast",
+  "page"
+ ],
+ "files": [
+  {
+   "template": "template/ui.css",
+   "path": "src/static/ui.css"
+  },
+  {
+   "template": "template/api.js",
+   "path": "src/static/api.js"
+  }
+ ]
+}

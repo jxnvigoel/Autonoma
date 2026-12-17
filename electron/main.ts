@@ -404,10 +404,11 @@ function registerIpcHandlers() {
   // Engine URL
   ipcMain.handle("get-engine-url", () => ENGINE_URL);
 
-  // Open a URL in the system browser: only Google's sign-in page (used by "Continue with Google").
+  // Open a URL in the system browser: only Google's sign-in page and the pages where API keys are created.
+  const KEY_PAGES = ["https://console.groq.com/keys", "https://openrouter.ai/keys"];
   ipcMain.handle("shell:openExternal", async (_event, url: string) => {
-    if (typeof url !== "string" || !url.startsWith("https://accounts.google.com/")) {
-      throw new Error("Only the Google sign-in page may be opened externally");
+    if (typeof url !== "string" || !(url.startsWith("https://accounts.google.com/") || KEY_PAGES.includes(url))) {
+      throw new Error("This page may not be opened externally");
     }
     await shell.openExternal(url);
     return true;

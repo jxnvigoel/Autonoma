@@ -595,6 +595,110 @@ def update_llm_settings(req: LLMSettingsUpdateRequest):
     return {"status": "ok", "role": req.role, "config": updated}
 
 
+class MirrorKeysRequest(BaseModel):
+    values: Dict[str, str]
+
+
+@app.get("/settings/llm/mirrors")
+def get_llm_mirrors():
+    """Backup hosts of the same models: which have keys, which are resting, the last error. Keys are never returned."""
+    router = default_llm_client.router
+    return {"enabled": bool(router.get("mirrors_enabled", True)), "mirrors": default_llm_client.mirror_status()}
+
+
+def _write_env_values(values: Dict[str, str], allowed: List[str], owner: str) -> None:
+    """Saves keys to the local .env and the running engine. Only `allowed` names; an empty value removes one."""
+    for env_name, value in values.items():
+        if env_name not in allowed:
+            raise HTTPException(status_code=400, detail=f"{env_name} does not belong to {owner}")
+        if any(c in value for c in "\r\n\"'` ") or len(value) > 500:
+            raise HTTPException(status_code=400, detail=f"{env_name}: paste the key only (no spaces or quotes)")
+    env_path = os.path.join(PROJECT_ROOT, ".env")
+    lines = open(env_path, encoding="utf-8").read().splitlines() if os.path.exists(env_path) else []
+    for env_name, value in values.items():
+        value = value.strip()
+        lines = [ln for ln in lines if not re.match(rf"^\s*{re.escape(env_name)}\s*=", ln)]
+        if value:
+            lines.append(f"{env_name}={value}")
+            os.environ[env_name] = value
+        else:
+            os.environ.pop(env_name, None)
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
+    logger.info(f"{owner}: keys updated ({', '.join(values.keys())})")
+
+
+@app.post("/settings/llm/mirrors/{name}")
+def set_llm_mirror_keys(name: str, req: MirrorKeysRequest):
+    """Saves a backup host's key (and account id where needed). Only the names that host declares are accepted."""
+    mirror = next((m for m in default_llm_client.router.get("mirrors", []) or [] if m.get("name") == name), None)
+    if not mirror:
+        raise HTTPException(status_code=404, detail=f"Unknown backup host {name}")
+    _write_env_values(req.values, [mirror.get("key_env", "")] + list(mirror.get("extra_env", []) or []), name)
+    return {"status": "ok", "mirror": next(m for m in default_llm_client.mirror_status() if m["name"] == name)}
+
+
+@app.get("/settings/llm/primary")
+def get_llm_primary():
+    """Main paid provider (OpenRouter): key present, model per role, spending against the caps. Never the key."""
+    return default_llm_client.primary_status()
+
+
+@app.post("/settings/llm/primary")
+def set_llm_primary_key(req: MirrorKeysRequest):
+    cfg = default_llm_client.router.get("primary") or {}
+    if not cfg.get("key_env"):
+        raise HTTPException(status_code=404, detail="No main provider is configured")
+    _write_env_values(req.values, [cfg["key_env"]], cfg.get("name", "primary"))
+    return default_llm_client.primary_status()
+
+
+def _api_keys():
+    try:
+        import api_keys
+    except ImportError:
+        from engine import api_keys
+    return api_keys
+
+
+class ApiKeyRequest(BaseModel):
+    key: str
+
+
+@app.get("/settings/keys")
+def get_api_keys(authorization: Optional[str] = Header(None)):
+    """The AI services and whether each saved key still works. Never the key."""
+    office_auth.require_user(authorization)
+    default_llm_client.get_api_key()  # re-reads .env, so a key added there by hand is seen too
+    return {"keys": _api_keys().status()}
+
+
+@app.post("/settings/keys/{provider_id}")
+def save_api_key(provider_id: str, req: ApiKeyRequest, authorization: Optional[str] = Header(None)):
+    """Tests a key with its service and saves it only when it works. An empty key removes the saved one."""
+    office_auth.require_user(authorization)
+    keys = _api_keys()
+    p = keys.provider(provider_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Unknown AI service")
+    key = req.key.strip()
+    if key:
+        if len(key) > 500 or not re.fullmatch(r"[\x21-\x7e]+", key):
+            raise HTTPException(status_code=400, detail="Paste the key only, with no spaces or extra text.")
+        result = keys.check_key(p, key, fresh=True)
+        if result == "rejected":
+            raise HTTPException(status_code=400, detail=f"{p['label']} did not accept this key. Copy it again, or create a new one.")
+        if result != "ok":
+            raise HTTPException(status_code=503, detail=f"Could not check the key with {p['label']}, so it was not saved. Check your internet connection and try again.")
+    _write_env_values({p["env"]: key}, [p["env"]], p["label"])
+    default_llm_client.key_changed(provider_id)
+    return {"keys": keys.status()}
+
+
 @app.post("/settings/local-only")
 def toggle_local_only(req: LocalOnlyToggleRequest):
     default_llm_client.set_project_local_only(req.session_id, req.local_only)
@@ -780,12 +884,13 @@ At the end on its own line append:
 
 
 @app.post("/ba/message")
-def ba_message(req: BAMessageRequest):
+def ba_message(req: BAMessageRequest, authorization: Optional[str] = Header(None)):
     """
     Appends the client's answer to qa_log.json, queries Ollama with conversation context + checklist state,
     strips BA_STATE marker, parses ready_for_requirements, and triggers requirements.md generation when ready.
     """
     session_id = req.session_id.strip()
+    office_auth.require_owner(session_id, office_auth.require_user(authorization))
     session_dir = get_session_dir(session_id)
     intake_file = os.path.join(session_dir, "intake.json")
     qa_file = os.path.join(session_dir, "qa_log.json")
@@ -957,10 +1062,11 @@ INSTRUCTIONS FOR THIS TURN:
 
 
 @app.get("/ba/requirements/{session_id}")
-def get_ba_requirements(session_id: str):
+def get_ba_requirements(session_id: str, authorization: Optional[str] = Header(None)):
     """
     Returns the generated requirements.md content once it exists, 404 if not yet generated.
     """
+    office_auth.require_owner(session_id, office_auth.require_user(authorization))
     session_dir = get_session_dir(session_id)
     doc_file = os.path.join(session_dir, "docs", "requirements.md")
 
@@ -1415,6 +1521,48 @@ def _office_status_from_files(session_id: str):
 # =========================================================================
 # Specialist Skill Registry Endpoints (Chapter 6 & 23)
 # =========================================================================
+
+def _skill_lib():
+    try:
+        import skill_library as sl
+    except ImportError:
+        from engine import skill_library as sl
+    return sl
+
+
+@app.get("/skills/library")
+def list_skill_library():
+    """The code skill library (skills/library): every skill with how often it was used, plus open proposals."""
+    sl = _skill_lib()
+    return {"skills": sl.library_summary(), "proposals": sl.list_proposals()}
+
+
+@app.post("/skills/library/search")
+def search_skill_library(payload: dict):
+    """BM25 search over the skill library (no model calls)."""
+    return {"results": _skill_lib().search(str((payload or {}).get("query", "")), k=int((payload or {}).get("k", 8)))}
+
+
+@app.post("/skills/library")
+def create_library_skill(payload: dict):
+    """Adds a skill made by the person (name, summary, keywords, triggers, doc, files [{path, content}])."""
+    try:
+        return {"skill": _skill_lib().create_skill(payload or {}, origin="user")}
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@app.post("/skills/proposals/{proposal_id}/{decision}")
+def decide_skill_proposal(proposal_id: int, decision: str, payload: Optional[dict] = None):
+    """Approve or reject a skill the engine mined from a finished story."""
+    if decision not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="decision must be approve or reject")
+    try:
+        return _skill_lib().decide_proposal(proposal_id, decision == "approve", DATA_PROJECTS_DIR,
+                                            name=(payload or {}).get("name"))
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
 
 @app.get("/skills/packs")
 def list_skill_packs():
@@ -2179,6 +2327,32 @@ def start_build_stage_endpoint(session_id: str):
         raise HTTPException(status_code=409, detail=str(e))
 
 
+class ClientAnswerRequest(BaseModel):
+    story: str
+    answer: str
+
+
+@app.post("/build/answer/{session_id}")
+def answer_build_question(session_id: str, req: ClientAnswerRequest):
+    """
+    The client's answer to a developer's question (a story escalated to the client). Saved for the build; on the
+    next Resume build the story starts again with the answer as its instructions.
+    """
+    _require_project(session_id)
+    answer = req.answer.strip()
+    if not answer:
+        raise HTTPException(status_code=400, detail="Write an answer")
+    path = os.path.join(DATA_PROJECTS_DIR, session_id, "client_answers.json")
+    data = {}
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    data[req.story] = answer[:4000]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    return {"status": "saved", "story": req.story, "note": "Applied at the next Resume build"}
+
+
 @app.get("/build/status/{session_id}")
 def get_build_status_endpoint(session_id: str):
     _require_project(session_id)
@@ -2215,7 +2389,9 @@ def get_preview_endpoint(session_id: str):
 @app.post("/preview/stop/{session_id}")
 def stop_preview_endpoint(session_id: str):
     _require_project(session_id)
-    office_devops.stop_preview(session_id)
+    stopped = office_devops.stop_preview(session_id)
+    if stopped.get("stop_error"):
+        raise HTTPException(status_code=409, detail=stopped["stop_error"])
     return office_devops.get_preview_state(session_id)
 
 

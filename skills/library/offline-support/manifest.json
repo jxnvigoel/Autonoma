@@ -1,0 +1,49 @@
+{
+ "id": "offline-support",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Offline support (service worker)",
+ "summary": "src/static/sw.js caches the app shell and the last API answers (network first, cache fallback); offline.js registers it and shows an offline banner with the time of the cached data; manifest.webmanifest.",
+ "keywords": [
+  "offline",
+  "connectivity",
+  "network loss",
+  "service worker",
+  "pwa",
+  "cache",
+  "no internet",
+  "progressive web app"
+ ],
+ "triggers": [
+  "\\boffline\\b",
+  "\\bconnectivity\\b",
+  "\\bservice worker\\b",
+  "\\bpwa\\b",
+  "\\bloss of (network|connection)\\b",
+  "\\bno (internet|network)\\b"
+ ],
+ "requires": [
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/sw.js",
+   "path": "src/static/sw.js"
+  },
+  {
+   "template": "template/offline.js",
+   "path": "src/static/offline.js"
+  },
+  {
+   "template": "template/manifest.webmanifest",
+   "path": "src/static/manifest.webmanifest"
+  },
+  {
+   "template": "template/test_offline_support.py",
+   "path": "tests/test_offline_support.py"
+  }
+ ]
+}

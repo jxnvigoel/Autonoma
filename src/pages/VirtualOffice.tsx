@@ -321,18 +321,18 @@ export const VirtualOffice: React.FC<VirtualOfficeProps> = ({
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
             <div>
-              <span className="font-bold">GROQ_API_KEY Missing: </span>
+              <span className="font-bold">Groq key missing: </span>
               <span>
-                This project is set to use Groq. Add your key to <code className="font-mono bg-rose-500/20 px-1 py-0.5 rounded">.env</code> or switch to Local-Only mode.
+                This project is set to use Groq. Add your key, or switch to Local-Only mode in Settings.
               </span>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => nav?.openSettings()}
+            onClick={() => nav?.openKeys()}
             className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-xs transition-colors shrink-0 cursor-pointer shadow-xs"
           >
-            Configure LLM & Routing
+            Add API key
           </button>
         </div>
       )}

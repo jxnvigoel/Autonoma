@@ -263,15 +263,17 @@ export interface AgentProfile {
 
 export interface BudgetGuardStatus {
   session_id: string;
-  spent_tokens: number;
+  /** False when the usage ledger could not be read: spend is unknown (null) and the agents are paused. */
+  accounting_available?: boolean;
+  spent_tokens: number | null;
   budget_limit_tokens: number;
-  token_percent: number;
-  spent_cost_usd: number;
+  token_percent: number | null;
+  spent_cost_usd: number | null;
   budget_limit_usd?: number | null;
-  usd_percent: number;
+  usd_percent: number | null;
   warn_80: boolean;
   pause_100: boolean;
-  status: "ok" | "warning" | "paused";
+  status: "ok" | "warning" | "paused" | "unavailable";
   message: string;
   notes?: string;
 }
@@ -425,6 +427,7 @@ export async function sendBaMessage(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...authHeaders(),
     },
     body: JSON.stringify({
       session_id: sessionId,
@@ -450,6 +453,7 @@ export async function getBaRequirements(
 ): Promise<BARequirementsResponse> {
   const res = await fetch(`${ENGINE_BASE_URL}/ba/requirements/${sessionId}`, {
     method: "GET",
+    headers: authHeaders(),
   });
 
   if (!res.ok) {
@@ -587,7 +591,8 @@ export type JobKind = "pm" | "feasibility" | "architect" | "designer" | "hr" | "
 
 export interface JobActivity {
   at: string;
-  phase: "start" | "waiting" | "done";
+  phase: "start" | "waiting" | "done" | "error";
+  call_id?: string;
   role?: string;
   task_id?: string;
   label: string;
@@ -610,6 +615,7 @@ export interface JobStatus {
   result?: any;
   /** The model call in flight right now (or the wait it is in), and the recent steps. */
   current?: JobActivity | null;
+  active_calls?: Record<string, JobActivity>;
   activity?: JobActivity[];
   stats?: { calls: number; tokens: number };
 }
@@ -1354,8 +1360,8 @@ const postJson = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export const apiGetAllowlist = (sessionId: string) =>
-  engineJson<CommandAllowlist>(`/build/allowlist/${sessionId}`);
+export const apiGetAllowlist = (sessionId: string, signal?: AbortSignal) =>
+  engineJson<CommandAllowlist>(`/build/allowlist/${sessionId}`, { signal });
 
 export const apiApproveAllowlist = (sessionId: string) =>
   engineJson<CommandAllowlist>(`/build/allowlist/approve`, postJson({ session_id: sessionId, network_allowed: false }));
@@ -1363,11 +1369,11 @@ export const apiApproveAllowlist = (sessionId: string) =>
 export const apiStartBuild = (sessionId: string) =>
   engineJson<{ status: string }>(`/build/start/${sessionId}`, { method: "POST" });
 
-export const apiGetBuildStatus = (sessionId: string) =>
-  engineJson<BuildState>(`/build/status/${sessionId}`);
+export const apiGetBuildStatus = (sessionId: string, signal?: AbortSignal) =>
+  engineJson<BuildState>(`/build/status/${sessionId}`, { signal });
 
-export const apiGetEvents = (sessionId: string, after = 0) =>
-  engineJson<{ events: OfficeEvent[] }>(`/events/${sessionId}?after=${after}&limit=500`);
+export const apiGetEvents = (sessionId: string, after = 0, signal?: AbortSignal) =>
+  engineJson<{ events: OfficeEvent[] }>(`/events/${sessionId}?after=${after}&limit=500`, { signal });
 
 /** The latest `tail` events, oldest first. */
 export const apiGetLatestEvents = (sessionId: string, tail = 60) =>
@@ -1376,8 +1382,8 @@ export const apiGetLatestEvents = (sessionId: string, tail = 60) =>
 export const apiStartBeta = (sessionId: string) =>
   engineJson<GateState>(`/beta/start/${sessionId}`, { method: "POST" });
 
-export const apiGetGateState = (gate: 3 | 4, sessionId: string) =>
-  engineJson<GateState>(`/gate/${gate}/status/${sessionId}`);
+export const apiGetGateState = (gate: 3 | 4, sessionId: string, signal?: AbortSignal) =>
+  engineJson<GateState>(`/gate/${gate}/status/${sessionId}`, { signal });
 
 export const apiApproveGate3 = (sessionId: string, note = "") =>
   engineJson<GateState>(`/gate3/approve`, postJson({ session_id: sessionId, note }));
@@ -1392,7 +1398,9 @@ export const apiApproveGate4 = (sessionId: string, note = "") =>
   engineJson<GateState>(`/gate4/approve`, postJson({ session_id: sessionId, note }));
 
 export const apiDeliver = (sessionId: string) =>
-  engineJson<{ status: string; version: string; path: string; files: string[]; report: string }>(
+  engineJson<{ status: string; version: string; path: string; files: string[]; report: string;
+    /** The zip to send to the client; start_files is false when the app has no double-click start. */
+    package: string; start_files: boolean }>(
     `/deliver/${sessionId}`, { method: "POST" });
 
 /**
@@ -1411,20 +1419,45 @@ export interface ProjectTreeNode {
 
 export const apiGetProjectTree = (sessionId: string) =>
   engineJson<{ session_id: string; tree: ProjectTreeNode[]; truncated: boolean; repo_path: string | null }>(
-    `/project-files/tree/${sessionId}`
+    `/project-files/tree/${sessionId}`, { headers: authHeaders() }
   );
 
 export const apiGetProjectFile = (sessionId: string, path: string) =>
   engineJson<{ path: string; content: string; editable: boolean; mtime: number }>(
-    `/project-files/file/${sessionId}?path=${encodeURIComponent(path)}`
+    `/project-files/file/${sessionId}?path=${encodeURIComponent(path)}`, { headers: authHeaders() }
   );
 
 export const apiSaveProjectFile = (sessionId: string, path: string, content: string) =>
   engineJson<{ path: string; saved: boolean; mtime: number }>(`/project-files/file/${sessionId}`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({ path, content }),
   });
+
+/** The client's zip compared with the files on the Code page (engine/project_zip.py). */
+export interface ProjectZipStatus {
+  /** Changes whenever any project file changes on disk. */
+  tree: string;
+  building: boolean;
+  updating: boolean;
+  in_sync: boolean;
+  /** Files that differ from the newest zip; paths are inside repo/. */
+  changes: { path: string; status: "new" | "edited" | "deleted" }[];
+  zip: { name: string; path: string; version: string; made_at: string;
+    tests: { passed: boolean; summary: string } | null } | null;
+}
+
+export const apiGetProjectZip = (sessionId: string) =>
+  engineJson<ProjectZipStatus>(`/project-files/zip/${sessionId}`, { headers: authHeaders() });
+
+export const apiUpdateProjectZip = (sessionId: string) =>
+  engineJson<ProjectZipStatus>(`/project-files/zip/${sessionId}`, { method: "POST", headers: authHeaders() });
+
+export const apiDownloadProjectZip = async (sessionId: string): Promise<Blob> => {
+  const res = await fetch(`${ENGINE_BASE_URL}/project-files/zip/${sessionId}/download`, { headers: authHeaders() });
+  if (!res.ok) throw new Error(`The zip could not be downloaded (${res.status}).`);
+  return res.blob();
+};
 
 /** The architecture as structured data (engine/architecture_model.py), for the Architect's diagrams. */
 export interface ArchitectureModel {
@@ -1505,18 +1538,161 @@ export interface ProjectCommit {
 
 export const apiGetProjectGit = (sessionId: string) =>
   engineJson<{ session_id: string; branch: string; commits: ProjectCommit[]; uncommitted: string[] }>(
-    `/project-files/git/${sessionId}`
+    `/project-files/git/${sessionId}`, { headers: authHeaders() }
   );
 
 export const apiGetProjectCommit = (sessionId: string, sha: string) =>
-  engineJson<{ sha: string; diff: string; truncated: boolean }>(`/project-files/commit/${sessionId}/${sha}`);
+  engineJson<{ sha: string; diff: string; truncated: boolean }>(`/project-files/commit/${sessionId}/${sha}`, { headers: authHeaders() });
 
 // Client chat with a delivery agent (engine/agent_chat.py): its own thread, answered from its own documents.
 export type DeliveryAgent = "architect" | "designer" | "hr" | "recruiter" | "scrum" | "tech-lead";
 
 export const apiGetAgentMessages = (sessionId: string, agent: DeliveryAgent) =>
-  engineJson<{ messages: ChatMessage[]; has_documents: boolean }>(`/agent/messages/${sessionId}/${agent}`);
+  engineJson<{ messages: ChatMessage[]; has_documents: boolean }>(`/agent/messages/${sessionId}/${agent}`, { headers: authHeaders() });
 
 export const apiSendAgentMessage = (sessionId: string, agent: DeliveryAgent, message: string) =>
   engineJson<{ message: string; messages: ChatMessage[] }>(
-    `/agent/message`, postJson({ session_id: sessionId, agent, message }));
+    `/agent/message`, { ...postJson({ session_id: sessionId, agent, message }), headers: { 'Content-Type': 'application/json', ...authHeaders() } });
+
+// ---------------------------------------------------------------- code skill library (skills/library)
+
+export interface CodeSkill {
+  id: string;
+  name: string;
+  kind: "kit" | "feature" | "generator" | "internal";
+  mode: string;
+  origin: string;
+  summary: string;
+  keywords: string[];
+  requires: string[];
+  files: string[];
+  covers_story: boolean;
+  uses: number;
+}
+
+export interface SkillProposal {
+  id: number;
+  project_id: string;
+  story_id: string;
+  title: string;
+  files: Array<{ path: string; chars: number }>;
+  status: string;
+  at: string;
+}
+
+async function skillJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${ENGINE_BASE_URL}${path}`, init);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Request failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export function fetchCodeSkills(): Promise<{ skills: CodeSkill[]; proposals: SkillProposal[] }> {
+  return skillJson("/skills/library");
+}
+
+export function searchCodeSkills(query: string): Promise<{ results: Array<{ id: string; score: number }> }> {
+  return skillJson("/skills/library/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, k: 12 }),
+  });
+}
+
+export function createCodeSkill(skill: {
+  name: string;
+  summary: string;
+  keywords: string;
+  triggers: string[];
+  doc: string;
+  files: Array<{ path: string; content: string }>;
+  covers_story: boolean;
+}): Promise<{ skill: { id: string } }> {
+  return skillJson("/skills/library", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(skill),
+  });
+}
+
+export function decideSkillProposal(id: number, approve: boolean): Promise<{ status: string; skill?: string }> {
+  return skillJson(`/skills/proposals/${id}/${approve ? "approve" : "reject"}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+}
+
+// Backup hosts of the same model (used when Groq's daily quota runs out). Keys are never sent back.
+export interface BackupHost {
+  name: string;
+  label: string;
+  plan: string;
+  limits: string;
+  signup: string;
+  key_env: string;
+  extra_env: string[];
+  configured: boolean;
+  missing: string[];
+  models: string[];
+  resting_s: number;
+  last_error: string;
+}
+
+export async function apiGetBackupHosts(): Promise<{ enabled: boolean; mirrors: BackupHost[] }> {
+  const res = await fetch(`${ENGINE_BASE_URL}/settings/llm/mirrors`);
+  if (!res.ok) throw new Error(`Failed to load backup hosts: HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function apiSaveBackupHostKeys(name: string, values: Record<string, string>): Promise<BackupHost> {
+  const res = await fetch(`${ENGINE_BASE_URL}/settings/llm/mirrors/${encodeURIComponent(name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ values }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.detail || `Failed to save key: HTTP ${res.status}`);
+  }
+  return (await res.json()).mirror;
+}
+
+// Main paid provider (OpenRouter): two models split by role, with daily and total spending caps.
+export interface PrimaryProvider {
+  enabled: boolean;
+  name: string;
+  label: string;
+  key_env: string;
+  signup: string;
+  configured: boolean;
+  models: { model: string; roles: string[] }[];
+  spent_today: number;
+  spent_total: number;
+  max_usd_per_day: number;
+  max_usd_total: number;
+  fallback_to_groq: boolean;
+  resting_s: number;
+  last_error: string;
+}
+
+export async function apiGetPrimaryProvider(): Promise<PrimaryProvider> {
+  const res = await fetch(`${ENGINE_BASE_URL}/settings/llm/primary`);
+  if (!res.ok) throw new Error(`Failed to load main provider: HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function apiSavePrimaryKey(values: Record<string, string>): Promise<PrimaryProvider> {
+  const res = await fetch(`${ENGINE_BASE_URL}/settings/llm/primary`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ values }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.detail || `Failed to save key: HTTP ${res.status}`);
+  }
+  return await res.json();
+}

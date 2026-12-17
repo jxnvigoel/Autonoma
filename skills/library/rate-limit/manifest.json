@@ -1,0 +1,38 @@
+{
+ "id": "rate-limit",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Rate limiting",
+ "summary": "src/ratelimit.py: limited(handler, key, per_minute) -> 429 problem with Retry-After, in-memory sliding window per client IP + key; use on login, sign-up, password reset and other abuse-prone endpoints.",
+ "keywords": [
+  "rate limit",
+  "throttle",
+  "brute force",
+  "abuse",
+  "too many requests",
+  "429",
+  "lockout"
+ ],
+ "triggers": [
+  "\\brate[- ]?limit",
+  "\\bthrottl",
+  "\\bbrute[- ]?force",
+  "\\btoo many (requests|attempts)\\b",
+  "\\block ?out\\b"
+ ],
+ "requires": [
+  "test-kit"
+ ],
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/ratelimit.py",
+   "path": "src/ratelimit.py"
+  },
+  {
+   "template": "template/test_rate_limit.py",
+   "path": "tests/test_rate_limit.py"
+  }
+ ]
+}

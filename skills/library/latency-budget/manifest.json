@@ -1,0 +1,35 @@
+{
+ "id": "latency-budget",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Response-time budget tests",
+ "summary": "tests/test_latency_budget.py: calls every registered GET endpoint without path parameters (signed in when auth exists) with sample data present and asserts each answers within the budget (default 2 s) and never with a 5xx.",
+ "keywords": [
+  "latency",
+  "response time",
+  "performance",
+  "fast",
+  "within 2 seconds",
+  "speed",
+  "slo",
+  "budget"
+ ],
+ "triggers": [
+  "\\blatency\\b",
+  "\\bresponse time",
+  "\\bwithin \\d+(\\.\\d+)? ?(s|sec|seconds|ms)\\b",
+  "\\bperformance budget\\b"
+ ],
+ "requires": [
+  "test-kit",
+  "fixtures-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/test_latency_budget.py",
+   "path": "tests/test_latency_budget.py"
+  }
+ ]
+}

@@ -1,0 +1,42 @@
+{
+ "id": "live-updates",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Live updates (polling)",
+ "summary": "src/static/live.js: Live.poll(path, render, {every}) refreshes data on an interval, pauses when the tab is hidden, backs off on errors, shows 'updated N s ago', and never overlaps requests.",
+ "keywords": [
+  "real-time",
+  "realtime",
+  "live",
+  "auto refresh",
+  "refresh",
+  "polling",
+  "updates",
+  "ball by ball",
+  "ticker",
+  "fetch"
+ ],
+ "triggers": [
+  "\\breal[- ]?time\\b",
+  "\\blive (score|update|data|feed)",
+  "\\bauto[- ]?refresh",
+  "\\brefresh(es)? (every|automatically)",
+  "\\bpolling\\b"
+ ],
+ "requires": [
+  "test-kit"
+ ],
+ "provides_ui": false,
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/live.js",
+   "path": "src/static/live.js"
+  },
+  {
+   "template": "template/test_live_updates.py",
+   "path": "tests/test_live_updates.py"
+  }
+ ]
+}

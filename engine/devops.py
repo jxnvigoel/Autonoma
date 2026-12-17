@@ -13,6 +13,12 @@ is the deterministic part that must never be simulated in text:
 """
 
 import os
+import functools
+from contextlib import contextmanager
+import inspect
+import weakref
+import signal
+import threading
 import re
 import json
 import time
@@ -243,11 +249,106 @@ def health_check(url: str, paths: Optional[List[str]] = None, timeout_s: float =
     return {"ok": False, "detail": last or "no response"}
 
 
+
+_PREVIEW_LOCKS_GUARD = threading.Lock()
+_PREVIEW_LOCKS = weakref.WeakValueDictionary()
+_MEASUREMENT_LOCKS = weakref.WeakValueDictionary()
+_PREVIEW_MEASUREMENTS = {}
+_PREVIEW_OWNED = {}
+
+def _keyed_lock(table, key, factory):
+    with _PREVIEW_LOCKS_GUARD:
+        lock = table.get(key)
+        if lock is None:
+            lock = factory()
+            table[key] = lock
+        return lock
+
+def _preview_serialized(fn):
+    signature = inspect.signature(fn)
+    @functools.wraps(fn)
+    def wrapped(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        session_id = bound.arguments["session_id"]
+        projects_dir = bound.arguments.get("projects_dir") or DATA_PROJECTS_DIR
+        key = _preview_key(session_id, projects_dir)
+        with _keyed_lock(_PREVIEW_LOCKS, key, threading.RLock):
+            return fn(*args, **kwargs)
+    return wrapped
+
+@contextmanager
+def performance_preview_lease(session_id, projects_dir=None):
+    """Serialize measurements in this process and protect their preview lifecycle."""
+    key = _preview_key(session_id, projects_dir or DATA_PROJECTS_DIR)
+    lifecycle_lock = _keyed_lock(_PREVIEW_LOCKS, key, threading.RLock)
+    measurement_lock = _keyed_lock(_MEASUREMENT_LOCKS, key, threading.Lock)
+    with measurement_lock:
+        token = object()
+        try:
+            with lifecycle_lock:
+                _PREVIEW_MEASUREMENTS[key] = (token, threading.get_ident())
+            yield
+        finally:
+            with lifecycle_lock:
+                if _PREVIEW_MEASUREMENTS.get(key, (None,))[0] is token:
+                    del _PREVIEW_MEASUREMENTS[key]
+
+def _preview_measurement_busy(session_id, projects_dir):
+    # Called under the lifecycle lock by start/stop.
+    lease = _PREVIEW_MEASUREMENTS.get(_preview_key(session_id, projects_dir))
+    return lease is not None and lease[1] != threading.get_ident()
+
+def _preview_key(session_id, projects_dir):
+    return os.path.realpath(_preview_state_path(session_id, projects_dir))
+
+def _group_may_exist(pid):
+    if not hasattr(os, "killpg"):
+        return True
+    try:
+        os.killpg(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+
+def _stop_owned_preview(proc):
+    """Signal only our live child in its own session, never a persisted PID."""
+    if not hasattr(os, "killpg"):
+        return "Cannot verify preview process group on this platform"
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError as exc:
+            return f"Could not stop owned preview: {exc}"
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError as exc:
+                    return f"Could not stop owned preview: {exc}"
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                return "Owned preview did not exit"
+    if _group_may_exist(proc.pid):
+        return "Preview leader exited but its process group may remain; cannot safely signal it"
+    return None
+
+@_preview_serialized
 def start_preview(session_id: str, cwd: Optional[str] = None, projects_dir: Optional[str] = None,
                   label: str = "preview") -> Dict[str, Any]:
     """Brings up the app from the main repo (or `cwd`) on 127.0.0.1 with seed data."""
     projects_dir = projects_dir or DATA_PROJECTS_DIR
-    stop_preview(session_id, projects_dir)
+    stopped = stop_preview(session_id, projects_dir)
+    if stopped.get('stop_error'):
+        return {'ok': False, 'error': stopped['stop_error']}
     allow = get_allowlist(session_id, projects_dir)
     if not allow.get("approved"):
         return {"ok": False, "error": "command allowlist not approved"}
@@ -271,45 +372,128 @@ def start_preview(session_id: str, cwd: Optional[str] = None, projects_dir: Opti
                 "output": ((proc.stdout or "") + (proc.stderr or ""))[-1500:]}
 
     log_path = os.path.join(log_dir, f"{label}-{int(time.time())}.log")
-    log_f = open(log_path, "w", encoding="utf-8")
-    proc = subprocess.Popen(shlex.split(allow["commands"]["preview"]), cwd=repo, env=env,
-                            stdout=log_f, stderr=subprocess.STDOUT)
-    url = f"http://127.0.0.1:{port}"
-    health = health_check(url)
-    state = {"session_id": session_id, "pid": proc.pid, "port": port, "url": url, "cwd": repo, "label": label,
-             "command": allow["commands"]["preview"], "started_at": _now(), "health": health, "seed": seed,
-             "log_path": log_path, "running": proc.poll() is None,
-             "runtime_errors": capture_runtime_errors(log_path)}
-    if not health["ok"]:
-        proc.terminate()
+    key = _preview_key(session_id, projects_dir)
+    proc = None
+    try:
+        with open(log_path, "w", encoding="utf-8") as log_f:
+            proc = subprocess.Popen(shlex.split(allow["commands"]["preview"]), cwd=repo, env=env,
+                                    stdout=log_f, stderr=subprocess.STDOUT, start_new_session=True)
+        _PREVIEW_OWNED[key] = proc
+        url = f"http://127.0.0.1:{port}"
+        health = health_check(url)
+        state = {"session_id": session_id, "pid": proc.pid, "port": port, "url": url, "cwd": repo, "label": label,
+                 "command": allow["commands"]["preview"], "started_at": _now(), "health": health, "seed": seed,
+                 "log_path": log_path, "running": proc.poll() is None,
+                 "runtime_errors": capture_runtime_errors(log_path), "own_session": True}
+        if not health["ok"]:
+            error = _stop_owned_preview(proc)
+            if error:
+                state["running"] = True
+                state["stop_error"] = error
+            else:
+                state["running"] = False
+                state["pid"] = None
+                _PREVIEW_OWNED.pop(_preview_key(session_id, projects_dir), None)
+            state["runtime_errors"] = capture_runtime_errors(log_path)
+        _save(_preview_state_path(session_id, projects_dir), state)
+        state["ok"] = health["ok"]
+        return state
+
+    except BaseException as exc:
+        if proc is not None:
+            try:
+                cleanup_error = _stop_owned_preview(proc)
+            except Exception as cleanup_exc:
+                cleanup_error = str(cleanup_exc)
+            if cleanup_error:
+                if hasattr(exc, "add_note"):
+                    exc.add_note(f"Preview cleanup incomplete: {cleanup_error}")
+            else:
+                _PREVIEW_OWNED.pop(key, None)
+        raise
+
+@_preview_serialized
+def stop_preview(session_id: str, projects_dir: Optional[str] = None) -> Dict[str, Any]:
+    projects_dir = projects_dir or DATA_PROJECTS_DIR
+    if _preview_measurement_busy(session_id, projects_dir):
+        return {"stop_error": "Preview is in use by a performance measurement; retry when it completes"}
+    path = _preview_state_path(session_id, projects_dir)
+    missing = object()
+    try:
+        state = _load(path, missing)
+    except (OSError, ValueError, UnicodeError):
+        return {"stop_error": "Cannot read preview state; no signal was sent"}
+    if state is missing:
+        state = None
+    elif not isinstance(state, dict) or not isinstance(state.get("running"), bool):
+        return {"stop_error": "Invalid preview state; no signal was sent"}
+    key = _preview_key(session_id, projects_dir)
+    proc = _PREVIEW_OWNED.get(key)
+    if not state and proc is None:
+        return {}
+    if not state:
+        state = {"pid": proc.pid, "running": True, "own_session": True}
+    error = None
+    if proc is not None:
+        if state.get("pid") != proc.pid:
+            error = "Cannot verify preview ownership: saved PID differs from owned child"
+        else:
+            error = _stop_owned_preview(proc)
+    elif state.get("running"):
+        try:
+            raw_pid = state.get("pid")
+            if isinstance(raw_pid, bool) or not isinstance(raw_pid, (str, int)):
+                raise ValueError("invalid PID")
+            pid = int(raw_pid)
+            if pid <= 0:
+                raise ValueError("invalid PID")
+        except (TypeError, ValueError):
+            error = "Cannot verify running preview: invalid saved PID"
+        else:
+            present = True
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                present = False
+            except OSError:
+                present = True
+            if present or (state.get("own_session") and _group_may_exist(pid)):
+                error = "Cannot verify ownership of persisted preview; no signal was sent"
+    if error:
+        state["stop_error"] = error
+    else:
+        _PREVIEW_OWNED.pop(key, None)
+        state.pop("stop_error", None)
         state["running"] = False
-        time.sleep(0.3)
-        state["runtime_errors"] = capture_runtime_errors(log_path)
-    _save(_preview_state_path(session_id, projects_dir), state)
-    state["ok"] = health["ok"]
+        state["pid"] = None
+        state["stopped_at"] = _now()
+    _save(path, state)
     return state
 
 
-def stop_preview(session_id: str, projects_dir: Optional[str] = None) -> None:
-    projects_dir = projects_dir or DATA_PROJECTS_DIR
-    state = _load(_preview_state_path(session_id, projects_dir), None)
-    if not state or not state.get("pid"):
-        return
-    try:
-        os.kill(int(state["pid"]), 15)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
-    state["running"] = False
-    state["stopped_at"] = _now()
-    _save(_preview_state_path(session_id, projects_dir), state)
-
-
+@_preview_serialized
 def get_preview_state(session_id: str, projects_dir: Optional[str] = None) -> Dict[str, Any]:
     projects_dir = projects_dir or DATA_PROJECTS_DIR
-    state = _load(_preview_state_path(session_id, projects_dir), {"running": False})
+    try:
+        state = _load(_preview_state_path(session_id, projects_dir), {"running": False})
+    except (OSError, ValueError, UnicodeError):
+        return {"running": None, "stop_error": "Cannot read preview state"}
+    if not isinstance(state, dict) or not isinstance(state.get("running"), bool):
+        return {"running": None, "stop_error": "Invalid preview state"}
     if state.get("log_path"):
         state["runtime_errors"] = capture_runtime_errors(state["log_path"])
     return state
+
+
+@_preview_serialized
+def start_performance_preview(session_id: str, projects_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Don't replace a running user preview to perform a load check."""
+    state = get_preview_state(session_id, projects_dir)
+    if state.get("stop_error"):
+        return {"ok": False, "error": state["stop_error"]}
+    if state.get("running") and state.get("label") != "perf":
+        return {"ok": False, "error": "An existing preview is running; stop it before running performance checks"}
+    return start_preview(session_id, projects_dir=projects_dir, label="perf")
 
 
 # ------------------------------------------------------------------ release drills

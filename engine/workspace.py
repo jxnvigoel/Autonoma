@@ -44,9 +44,10 @@ class WorkspaceError(Exception):
     pass
 
 
-def git(args: List[str], cwd: str, check: bool = True) -> Tuple[int, str]:
+def git(args: List[str], cwd: str, check: bool = True, extra_env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     env = dict(os.environ)
     env.update(GIT_ENV)
+    env.update(extra_env or {})
     proc = subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
                           cwd=cwd, env=env, capture_output=True, text=True)
     out = (proc.stdout or "") + (proc.stderr or "")

@@ -43,6 +43,8 @@ interface FileTreeProps {
    */
   projectMode?: boolean;
   onCreateProjectFile?: (dirPath: string, name: string) => Promise<void>;
+  /** Files that are new or edited since the client's zip was made, by tree path. */
+  changedFiles?: Record<string, "new" | "edited">;
 }
 
 interface InlineCreationState {
@@ -65,6 +67,7 @@ export const FileTree: React.FC<FileTreeProps> = ({
   onOpenFolder,
   projectMode = false,
   onCreateProjectFile,
+  changedFiles = {},
 }) => {
   const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(new Set());
   const [creationState, setCreationState] = useState<InlineCreationState | null>(null);
@@ -278,6 +281,9 @@ export const FileTree: React.FC<FileTreeProps> = ({
               ) : (
                 <span className="truncate text-xs font-mono">{node.name}</span>
               )}
+              {isCollapsed && Object.keys(changedFiles).some((p) => p.startsWith(`${node.path}/`)) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" title="Contains changes that are not in the zip" />
+              )}
             </div>
 
             {/* Hover Actions for Folder */}
@@ -447,6 +453,19 @@ export const FileTree: React.FC<FileTreeProps> = ({
             </div>
           ) : (
             <span className="truncate">{node.name}</span>
+          )}
+          {changedFiles[node.path] && (
+            <span
+              className={cn(
+                "ml-auto shrink-0 px-1 rounded text-[9px] font-sans font-bold",
+                changedFiles[node.path] === "new"
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+              )}
+              title="Not in the client's zip yet"
+            >
+              {changedFiles[node.path] === "new" ? "NEW" : "EDITED"}
+            </span>
           )}
         </div>
 

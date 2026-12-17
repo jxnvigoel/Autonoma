@@ -1,0 +1,49 @@
+{
+ "id": "contact-form",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Contact / feedback form",
+ "summary": "contact_message table; POST /api/v1/contact {name, email, message} with validation and a honeypot field; GET for admins; src/static/contact.html.",
+ "keywords": [
+  "contact",
+  "contact form",
+  "feedback",
+  "support request",
+  "message us",
+  "enquiry",
+  "inquiry"
+ ],
+ "triggers": [
+  "\\bcontact (form|us|page)\\b",
+  "\\bfeedback form\\b",
+  "\\bsupport request",
+  "\\benquir|inquir"
+ ],
+ "requires": [
+  "auth-kit",
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/contact.sql",
+   "path": "src/migrations/{{migration_no}}_contact.sql",
+   "migration": true
+  },
+  {
+   "template": "template/contact.py",
+   "path": "src/routes/contact.py"
+  },
+  {
+   "template": "template/contact.html",
+   "path": "src/static/contact.html"
+  },
+  {
+   "template": "template/test_contact_form.py",
+   "path": "tests/test_contact_form.py"
+  }
+ ]
+}

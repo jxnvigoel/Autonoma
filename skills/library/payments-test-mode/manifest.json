@@ -1,0 +1,50 @@
+{
+ "id": "payments-test-mode",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Payments (test mode)",
+ "summary": "payment table; POST /api/v1/payments (amount in minor units, currency) creates a pending payment; POST /api/v1/payments/{id}/confirm with test card 4242424242424242 succeeds and 4000000000000002 is declined; webhook endpoint verifies an HMAC-SHA256 signature (PAYMENTS_WEBHOOK_SECRET); idempotency keys. No real money: swap the provider later.",
+ "keywords": [
+  "payment",
+  "payments",
+  "checkout",
+  "billing",
+  "pay",
+  "card",
+  "stripe",
+  "subscription",
+  "order",
+  "purchase",
+  "invoice",
+  "refund"
+ ],
+ "triggers": [
+  "\\bpayment",
+  "\\bcheckout\\b",
+  "\\bbilling\\b",
+  "\\bpay (for|now)\\b",
+  "\\bpurchase\\b",
+  "\\bsubscription"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/payments.sql",
+   "path": "src/migrations/{{migration_no}}_payments.sql",
+   "migration": true
+  },
+  {
+   "template": "template/payments.py",
+   "path": "src/routes/payments.py"
+  },
+  {
+   "template": "template/test_payments.py",
+   "path": "tests/test_payments.py"
+  }
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "id": "ci-pipeline",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "CI pipeline (GitHub Actions)",
+ "summary": ".github/workflows/ci.yml: on push and pull request, Python 3.9 and 3.12, compile check and the unittest suite; optional Docker build job.",
+ "keywords": [
+  "ci",
+  "continuous integration",
+  "pipeline",
+  "github actions",
+  "workflow",
+  "build",
+  "automated tests"
+ ],
+ "triggers": [
+  "(?-i:\\bCI\\b)",
+  "\\bcontinuous integration\\b",
+  "\\bgithub actions\\b",
+  "\\bbuild pipeline\\b"
+ ],
+ "requires": [],
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/ci.yml",
+   "path": ".github/workflows/ci.yml"
+  }
+ ]
+}

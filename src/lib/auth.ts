@@ -54,6 +54,25 @@ async function authJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+/** An AI service the user brings a key for. The key itself is never sent back by the engine. */
+export interface ServiceKey {
+  id: string;
+  label: string;
+  about: string;
+  signup: string;
+  starts_with: string;
+  required: boolean;
+  state: "missing" | "ok" | "rejected" | "unknown";
+}
+
+export const apiGetKeys = () => authJson<{ keys: ServiceKey[] }>("/settings/keys").then((r) => r.keys);
+
+export const apiSaveKey = (service: string, key: string) =>
+  authJson<{ keys: ServiceKey[] }>(`/settings/keys/${encodeURIComponent(service)}`, {
+    method: "POST",
+    body: JSON.stringify({ key }),
+  }).then((r) => r.keys);
+
 export async function apiSignup(name: string, email: string, password: string): Promise<AuthResult> {
   const r = await authJson<AuthResult>("/auth/signup", { method: "POST", body: JSON.stringify({ name, email, password }) });
   setToken(r.token);

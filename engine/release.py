@@ -5,7 +5,7 @@ Stage 8 Beta, Stage 9 Release and Delivery (Handbook 2.6, 2.7.9-2.7.10, 16.2, 32
             UAT feedback goes through the BA as new Q- entries; bugs re-enter Stage 6 as UAT stories.
   Release:  [code] CI on main, release tag, rollback drill, backup/restore drill, image, runbook
             ->  Gate 4 (go live)
-  Deliver:  [code] repo bundle, docs, runbook, final report (scope, tests, SLOs, tokens and cost).
+  Deliver:  [code] client zip with start files (client_package.py), repo bundle, docs, runbook, final report (scope, tests, SLOs, tokens and cost).
 
 Everything shown at a gate comes from recorded runs; nothing is restated by a model.
 """
@@ -13,6 +13,8 @@ Everything shown at a gate comes from recorded runs; nothing is restated by a mo
 import os
 import json
 import shutil
+import tarfile
+import tempfile
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -23,10 +25,11 @@ try:
     import workspace
     import devops
     import events
+    import client_package
     from sandbox import Sandbox
     from build_loop import get_build_state, DONE_STATUSES
 except ImportError:
-    from engine import workspace, devops, events
+    from engine import workspace, devops, events, client_package
     from engine.sandbox import Sandbox
     from engine.build_loop import get_build_state, DONE_STATUSES
 
@@ -197,7 +200,8 @@ def uat_feedback(session_id: str, feedback: str, kind: str = "bug", projects_dir
         uat_path = os.path.join(pdir, "uat_stories.json")
         uat = _load(uat_path, {"stories": []})
         backlog = _load(os.path.join(pdir, "docs", "backlog.json"), {"stories": []})
-        all_ids = [s["id"] for s in backlog.get("stories", []) + uat["stories"]]
+        extra = _load(os.path.join(pdir, "completion_stories.json"), {"stories": []})  # added by the build engine
+        all_ids = [s["id"] for s in backlog.get("stories", []) + uat["stories"] + extra.get("stories", [])]
         nums = [int(i.split("-")[1]) for i in all_ids if i.split("-")[1].isdigit()]
         st_id = f"ST-{(max(nums) + 1) if nums else 1:03d}"
         story = {"id": st_id, "title": f"UAT fix: {feedback[:70]}", "role": "fullstack", "points": 2,
@@ -236,6 +240,40 @@ def rollback_target(repo: str, version: str) -> str:
     return workspace.git(["rev-parse", "HEAD~1"], repo)[1].strip()
 
 
+def _clean_release_head(repo: str) -> str:
+    _, status = workspace.git(["status", "--porcelain", "--untracked-files=all"], repo)
+    # Finder drops .DS_Store files into any folder it opens; untracked ones are not changes and are never delivered.
+    changes = [ln for ln in status.splitlines()
+               if ln.strip() and not (ln.startswith("?? ") and ln[3:].strip('"').split("/")[-1] == ".DS_Store")]
+    if changes:
+        raise HTTPException(status_code=409, detail="Repository has uncommitted changes; clean it before release.")
+    _, sha = workspace.git(["rev-parse", "HEAD"], repo)
+    return sha.strip()
+
+def _validate_release_version(repo: str, version: str) -> None:
+    if (not isinstance(version, str) or not version or len(version) > 128
+            or version.startswith("-") or "/" in version or chr(92) in version
+            or any(ord(c) < 32 or ord(c) == 127 for c in version)):
+        raise HTTPException(status_code=409, detail="Invalid release version.")
+    code, _ = workspace.git(["check-ref-format", f"refs/tags/{version}"], repo, check=False)
+    if code != 0:
+        raise HTTPException(status_code=409, detail="Invalid release version.")
+
+
+def _release_tag(repo: str, version: str, sha: str) -> None:
+    _validate_release_version(repo, version)
+    ref = f"refs/tags/{version}"
+    code, _ = workspace.git(["show-ref", "--verify", "--quiet", ref], repo, check=False)
+    if code == 0:
+        code, target = workspace.git(["rev-parse", "--verify", ref + "^{commit}"], repo, check=False)
+        if code != 0 or target.strip() != sha:
+            raise HTTPException(status_code=409, detail="Release version tag already points elsewhere; choose a new version.")
+    elif code == 1:
+        workspace.git(["tag", "-a", version, "-m", f"Release {version}", sha], repo)
+    else:
+        raise HTTPException(status_code=409, detail="Could not verify release version tag.")
+
+
 def prepare_release(session_id: str, version: str = "v1.0.0", projects_dir: Optional[str] = None,
                     db_path: Optional[str] = None) -> Dict[str, Any]:
     db_path = db_path or DEFAULT_DB_PATH
@@ -243,28 +281,54 @@ def prepare_release(session_id: str, version: str = "v1.0.0", projects_dir: Opti
     require_gate(session_id, 3, projects_dir)
     repo = workspace.repo_path(session_id, projects_dir)
     pdir = _pdir(session_id, projects_dir)
+    _validate_release_version(repo, version)
     allow = devops.get_allowlist(session_id, projects_dir)
     workspace.assert_no_remote(repo)
+    if workspace.current_branch(repo) != "main":
+        raise HTTPException(status_code=409, detail="Release requires the main branch.")
+    source_sha = _clean_release_head(repo)
 
     ci = devops.run_ci(Sandbox(repo, "devops", allow["commands"], log_dir=os.path.join(pdir, ".virtualoffice", "logs", "release"),
                                network_allowed=bool(allow.get("network_allowed"))))
+    if _clean_release_head(repo) != source_sha:
+        raise HTTPException(status_code=409, detail="Repository changed during release CI; prepare again.")
     previous_ref = rollback_target(repo, version)
-    workspace.tag(repo, f"{version}-rc", f"Release candidate {version}")
+    _release_tag(repo, f"{version}-rc", source_sha)
 
     rollback = devops.rollback_drill(session_id, f"{version}-rc", previous_ref, projects_dir)
     restore = devops.backup_restore_drill(session_id, projects_dir)
     image = devops.build_image(session_id, f"autonoma/{session_id[:12]}:{version}", projects_dir)
     preview = devops.get_preview_state(session_id, projects_dir)
     runbook = devops.render_runbook(session_id, ci, preview, rollback, restore, image, projects_dir)
+    if _clean_release_head(repo) != source_sha:
+        raise HTTPException(status_code=409, detail="Repository changed during release preparation; prepare again.")
     with open(os.path.join(repo, "docs", "runbook.md"), "w", encoding="utf-8") as f:
         f.write(runbook)
-    workspace.commit_all(repo, f"docs: runbook for {version} (rendered from recorded runs)", expected_branch="main")
+    # Commit only the generated runbook, never incidental work.
+    workspace.git(["add", "--", "docs/runbook.md"], repo)
+    code, _ = workspace.git(["diff", "--cached", "--quiet", "--", "docs/runbook.md"], repo, check=False)
+    if code == 1:
+        workspace.git(["commit", "-q", "--only", "-m", f"docs: runbook for {version} (rendered from recorded runs)", "--", "docs/runbook.md"], repo)
+    elif code != 0:
+        raise HTTPException(status_code=409, detail="Could not verify the runbook change.")
+    release_sha = _clean_release_head(repo)
+    if release_sha != source_sha:
+        _, parent = workspace.git(["rev-parse", "HEAD^"], repo)
+        _, changed = workspace.git(["diff", "--name-only", source_sha, release_sha], repo)
+        if parent.strip() != source_sha or set(changed.splitlines()) != {"docs/runbook.md"}:
+            raise HTTPException(status_code=409, detail="Unexpected changes entered the release commit; prepare again.")
+    source_ci = ci
+    # Test the exact commit that Gate 4 will approve.
+    ci = devops.run_ci(Sandbox(repo, "devops", allow["commands"], log_dir=os.path.join(pdir, ".virtualoffice", "logs", "release"),
+                                   network_allowed=bool(allow.get("network_allowed"))))
+    if _clean_release_head(repo) != release_sha:
+        raise HTTPException(status_code=409, detail="Repository changed during final release CI; prepare again.")
 
     build = get_build_state(session_id, projects_dir)
     perf = {sid: s.get("perf", {"status": "not_needed"}) for sid, s in build.get("stories", {}).items()}
     checks = {"ci_green": ci["green"], "rollback_tested": bool(rollback.get("ok")),
               "restore_tested": bool(restore.get("ok")), "image_built": bool(image.get("ok"))}
-    record = {"version": version, "at": _now(), "ci": ci, "rollback": rollback, "restore": restore, "image": image,
+    record = {"version": version, "at": _now(), "source_sha": source_sha, "release_sha": release_sha, "source_ci": source_ci, "ci": ci, "rollback": rollback, "restore": restore, "image": image,
               "perf": perf, "checks": checks, "previous_ref": previous_ref}
     _save(os.path.join(pdir, "release_state.json"), record)
 
@@ -283,7 +347,32 @@ def prepare_release(session_id: str, version: str = "v1.0.0", projects_dir: Opti
     lines += ["", "## Known issues", ""] + ([f"- {i}" for i in known_issues(build, preview)] or ["- none"])
     lines += ["", "Runbook: docs/runbook.md (every command in it was run)."]
     events.emit(session_id, "phase.entered", actor="system", data={"phase": "release", "version": version}, db_path=db_path)
-    return open_gate(session_id, 4, "\n".join(lines) + "\n", {"checks": checks, "version": version}, projects_dir, db_path)
+    return open_gate(session_id, 4, "\n".join(lines) + "\n", {"checks": checks, "version": version, "release_sha": release_sha}, projects_dir, db_path)
+
+
+def _export_release_docs(repo: str, sha: str, staging: str) -> None:
+    """Export only committed docs; reject archive links and unsafe paths."""
+    archive = os.path.join(staging, "_docs.tar")
+    workspace.git(["archive", "--format=tar", f"--output={archive}", sha, "docs"], repo)
+    with tarfile.open(archive, "r:") as tf:
+        for member in tf:
+            name = member.name.rstrip("/")
+            parts = name.split("/")
+            if not name or name.startswith("/") or chr(92) in name or parts[0] != "docs" or any(p in ("", ".", "..") for p in parts):
+                raise HTTPException(status_code=409, detail="Unsafe path in release docs.")
+            target = os.path.join(staging, *parts)
+            if member.isdir():
+                os.makedirs(target, exist_ok=True)
+            elif member.isfile():
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                source = tf.extractfile(member)
+                if source is None:
+                    raise HTTPException(status_code=409, detail="Could not read release docs.")
+                with source, open(target, "xb") as dest:
+                    shutil.copyfileobj(source, dest)
+            else:
+                raise HTTPException(status_code=409, detail="Release docs contain an unsupported link or special file.")
+    os.unlink(archive)
 
 
 def deliver(session_id: str, projects_dir: Optional[str] = None, db_path: Optional[str] = None) -> Dict[str, Any]:
@@ -294,20 +383,51 @@ def deliver(session_id: str, projects_dir: Optional[str] = None, db_path: Option
     repo = workspace.repo_path(session_id, projects_dir)
     release = _load(os.path.join(pdir, "release_state.json"), {})
     version = release.get("version", "v1.0.0")
-    workspace.tag(repo, version, f"Release {version} (Gate 4 approved)")
-    out = os.path.join(pdir, "delivery", version)
-    if os.path.isdir(out):
-        shutil.rmtree(out)
-    os.makedirs(out)
-    workspace.git(["bundle", "create", os.path.join(out, "repo.bundle"), "--all"], repo)
-    shutil.copytree(os.path.join(repo, "docs"), os.path.join(out, "docs"))
-    report = render_final_report(session_id, release, projects_dir, db_path)
-    with open(os.path.join(out, "final-report.md"), "w", encoding="utf-8") as f:
-        f.write(report)
+    gate = gate_state(session_id, 4, projects_dir)
+    details = gate.get("details") or {}
+    sha = release.get("release_sha")
+    if not isinstance(sha, str) or not sha or details.get("release_sha") != sha or details.get("version") != version:
+        raise HTTPException(status_code=409, detail="Release provenance is missing or differs from Gate 4; prepare and approve again.")
+    if _clean_release_head(repo) != sha:
+        raise HTTPException(status_code=409, detail="Repository changed after Gate 4 preparation; prepare and approve again.")
+    _validate_release_version(repo, version)
+    parent = os.path.join(pdir, "delivery")
+    out = os.path.join(parent, version)
+    if os.path.lexists(out):
+        raise HTTPException(status_code=409, detail="Delivery already exists; preserve or move it before retrying.")
+    _release_tag(repo, version, sha)
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".delivery-", dir=parent)
+    try:
+        workspace.git(["bundle", "create", os.path.join(staging, "repo.bundle"), f"refs/tags/{version}"], repo)
+        _export_release_docs(repo, sha, staging)
+        report = render_final_report(session_id, release, projects_dir, db_path)
+        with open(os.path.join(staging, "final-report.md"), "w", encoding="utf-8") as f:
+            f.write(report)
+        name = _load(os.path.join(pdir, "intake.json"), {}).get("project_name") or "App"
+        try:
+            package = client_package.build_package(repo, sha, version, name, devops.get_allowlist(session_id, projects_dir), staging)
+            if package["start_files"]:
+                client_package.check_package(os.path.join(staging, package["file"]))
+        except client_package.PackageError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        try:
+            os.mkdir(out)
+        except FileExistsError:
+            raise HTTPException(status_code=409, detail="Delivery already exists; preserve or move it before retrying.")
+        # Never replace an existing destination. If publication fails, leave the
+        # partial output in place for inspection instead of deleting user data.
+        for item in (package["file"], "repo.bundle", "final-report.md"):
+            with open(os.path.join(staging, item), "rb") as src, open(os.path.join(out, item), "xb") as dst:
+                shutil.copyfileobj(src, dst)
+        shutil.copytree(os.path.join(staging, "docs"), os.path.join(out, "docs"))
+    finally:
+        shutil.rmtree(staging)
     devops.stop_preview(session_id, projects_dir)
     events.emit(session_id, "project.delivered", actor="system", data={"version": version, "path": out}, db_path=db_path)
     return {"status": "delivered", "version": version, "path": out,
-            "files": sorted(os.listdir(out)), "report": report}
+            "files": sorted(os.listdir(out)), "report": report,
+            "package": package["file"], "start_files": package["start_files"]}
 
 
 def render_final_report(session_id: str, release: Dict[str, Any], projects_dir: str, db_path: str) -> str:

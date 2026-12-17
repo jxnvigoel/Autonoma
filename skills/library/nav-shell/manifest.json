@@ -1,0 +1,49 @@
+{
+ "id": "nav-shell",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "App navigation with login state",
+ "summary": "src/static/nav.js: <div data-nav></div> becomes a top bar with the app name, links (data-links), the signed-in email and a Log out button (or Log in), using the auth API. Acceptance test: the home page links to every page, every loaded file exists, all pages share the login token key, routed pages are HTML.",
+ "keywords": [
+  "navigation",
+  "nav",
+  "header",
+  "menu",
+  "navbar",
+  "logout button",
+  "log out",
+  "app shell",
+  "layout"
+ ],
+ "triggers": [
+  "\\bnav(igation|bar)?\\b",
+  "\\bheader\\b",
+  "\\bmenu\\b",
+  "\\blog ?out button\\b",
+  "\\bapp shell\\b"
+ ],
+ "requires": [
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/nav.js",
+   "path": "src/static/nav.js"
+  },
+  {
+   "template": "template/test_nav_shell.py",
+   "path": "tests/test_nav_shell.py"
+  },
+  {
+   "template": "template/test_pages_wired.py",
+   "path": "tests/test_pages_wired.py"
+  }
+ ],
+ "acceptance_tests": [
+  "tests/test_pages_wired.py"
+ ]
+}

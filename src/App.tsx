@@ -8,6 +8,7 @@ import { Splash } from "./pages/Splash";
 import { Landing } from "./pages/Landing";
 import { ProjectSelector } from "./pages/ProjectSelector";
 import { AuthPage } from "./pages/Auth";
+import { ApiKeys, keysNeedAttention } from "./pages/ApiKeys";
 import { ProfileModal } from "./components/ProfileModal";
 import { AccountUser, apiLogout, apiMe } from "./lib/auth";
 import { IntakeForm } from "./components/chat/IntakeForm";
@@ -22,14 +23,15 @@ export type AppScreen =
   | "splash"
   | "landing"
   | "auth"
+  | "keys"
   | "projects"
   | "intake"
   | "office"
   | "chat"
   | "editor";
 
-export const App: React.FC = () => {
-  const [currentScreen, setCurrentScreen] = useState<AppScreen>("splash");
+export const App: React.FC<{ startScreen?: AppScreen }> = ({ startScreen = "splash" }) => {
+  const [currentScreen, setCurrentScreen] = useState<AppScreen>(startScreen);
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(true);
   const {
@@ -97,10 +99,21 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Where the API keys screen returns to: the projects at first start, or the screen it was opened from.
+  const [afterKeys, setAfterKeys] = useState<AppScreen>("projects");
+
+  // First start: ask for the API keys when one is missing or no longer works, otherwise go to the projects.
+  const enterWorkspace = useCallback(async () => {
+    const ask = await keysNeedAttention();
+    setAfterKeys("projects");
+    setCurrentScreen(ask ? "keys" : "projects");
+  }, []);
+
   // "Get Started": signed in -> your projects; otherwise log in / sign up first.
   const handleStartFromLanding = useCallback(() => {
-    setCurrentScreen(user ? "projects" : "auth");
-  }, [user]);
+    if (user) void enterWorkspace();
+    else setCurrentScreen("auth");
+  }, [user, enterWorkspace]);
 
   const handleLogout = useCallback(async () => {
     await apiLogout().catch(() => undefined);
@@ -140,6 +153,10 @@ export const App: React.FC = () => {
     user,
     openProfile: () => setShowProfile(true),
     openSettings: () => setIsSettingsOpen(true),
+    openKeys: () => {
+      setAfterKeys(currentScreen);
+      setCurrentScreen("keys");
+    },
     openSkills: () => setIsSkillsOpen(true),
     openChecklist: () => setIsChecklistOpen(true),
     signIn: () => setCurrentScreen("auth"),
@@ -209,9 +226,29 @@ export const App: React.FC = () => {
               setUser(signedIn);
               setAccountsExist(true);
               newSession();
-              setCurrentScreen("projects");
+              void enterWorkspace();
             }}
             onBackToLanding={() => setCurrentScreen("landing")}
+          />
+        </motion.div>
+      )}
+
+      {currentScreen === "keys" && (
+        <motion.div
+          key="keys-screen"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.25, ease: "easeOut" }}
+          className="w-full h-full"
+        >
+          <ApiKeys
+            ollamaReady={Boolean(status?.ollama_online)}
+            onDone={() => {
+              void refreshStatus();
+              window.dispatchEvent(new Event("autonoma:llm-settings-changed"));
+              setCurrentScreen(afterKeys);
+            }}
           />
         </motion.div>
       )}

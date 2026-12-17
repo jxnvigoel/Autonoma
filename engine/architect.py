@@ -1705,6 +1705,25 @@ def start_architect_endpoint(req: ArchitectSessionRequest):
     progress = ArchitectProgress(session_dir, prd_text, qa_log, intake_data)
     if progress.resumed:
         logger.info(f"Architect: continuing an interrupted run; already finished: {sorted(progress.resumed)}")
+    openapi_path = os.path.join(docs_dir, "openapi.yaml")
+    def validate_resumed_openapi():
+        # A completed checkpoint only says a file was once written. Validate
+        # the current bytes before reusing them, without overwriting edits.
+        recovery = ("Repair docs/openapi.yaml, or move it aside and retry; "
+                    "available generation progress can then be reused.")
+        try:
+            with open(openapi_path, "r", encoding="utf-8") as f:
+                saved_openapi = f.read()
+        except (OSError, UnicodeError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=f"Saved OpenAPI could not be read ({type(exc).__name__}). {recovery}") from exc
+        valid, errors, _ = validate_openapi_spec(saved_openapi, prd_features=prd_data.get("features", []))
+        if not valid:
+            reason = "; ".join(str(e) for e in errors[:5])[:800] or "validation failed"
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=f"Saved OpenAPI is invalid: {reason}. {recovery}")
+    if progress.get("openapi_done") and os.path.exists(openapi_path):
+        validate_resumed_openapi()
     adr_ids = [t["id"] for t in ADR_TOPICS]
     adrs_done = [a for a in adr_ids if progress.get(f"adr:{a}") and os.path.exists(os.path.join(adr_dir, f"{a}.md"))]
     adrs = generate_adrs(parsed_ba, prd_data, adr_dir, session_id=session_id,
@@ -1714,12 +1733,14 @@ def start_architect_endpoint(req: ArchitectSessionRequest):
     if not (progress.get("schema") and os.path.exists(schema_path)):
         schema_path = generate_schema_doc(parsed_ba, prd_data, docs_dir, session_id=session_id)
         progress.set("schema")
-    openapi_path = os.path.join(docs_dir, "openapi.yaml")
     if not (progress.get("openapi_done") and os.path.exists(openapi_path)):
         openapi_path = generate_openapi_spec(parsed_ba, prd_data, docs_dir, session_id=session_id,
                                              progress=progress.get("openapi") or {},
                                              on_progress=lambda snap: progress.set("openapi", snap))
         progress.set("openapi_done")
+    else:
+        # Recheck in case the saved file changed during earlier generation.
+        validate_resumed_openapi()
     team_plan_path = generate_team_plan(parsed_ba, prd_data, docs_dir, adrs=adrs)
     with open(schema_path, "r", encoding="utf-8") as f:
         schema_text = f.read()

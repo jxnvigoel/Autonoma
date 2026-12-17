@@ -22,6 +22,7 @@ import {
   SpecialistSkillPack,
   SpecialistDetectionResult,
 } from "../../lib/engine";
+import { CodeSkillsPanel } from "./CodeSkillsPanel";
 
 interface SkillLibraryModalProps {
   isOpen: boolean;
@@ -43,6 +44,7 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [detectionResult, setDetectionResult] = useState<SpecialistDetectionResult | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
+  const [tab, setTab] = useState<"code" | "packs">("code");
   const [actionMessage, setActionMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
 
   const loadPacks = async () => {
@@ -173,6 +175,17 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
           </div>
         </header>
 
+        <div className="px-6 pt-3 flex gap-1 border-b border-brand-border shrink-0" role="tablist">
+          {([["code", "Code skills"], ["packs", "Specialist packs"]] as const).map(([key, label]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
+              className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px cursor-pointer ${
+                tab === key ? "border-brand-link text-brand-headline" : "border-transparent text-brand-body hover:text-brand-headline"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === "code" ? <CodeSkillsPanel /> : <>
         {/* Action message banner */}
         {actionMessage && (
           <div
@@ -420,6 +433,8 @@ export const SkillLibraryModal: React.FC<SkillLibraryModalProps> = ({
             </div>
           )}
         </div>
+
+        </>}
 
         {/* Footer */}
         <footer className="px-6 py-3 border-t border-brand-border bg-brand-subtle/30 flex items-center justify-between shrink-0 text-xs text-brand-body">

@@ -51,6 +51,7 @@ export const LiveActivity: React.FC<LiveActivityProps> = ({ sessionId, kinds, ac
 
   if (!active) return null;
   const cur = job?.current;
+  const others = Object.values(job?.active_calls || {}).filter((a) => a.call_id !== cur?.call_id);
   const done = (job?.activity || []).filter((a) => a.phase === "done").slice(-6).reverse();
 
   return (
@@ -109,6 +110,19 @@ export const LiveActivity: React.FC<LiveActivityProps> = ({ sessionId, kinds, ac
           )}
         </motion.div>
       </AnimatePresence>
+
+      {others.length > 0 && (
+        <ul aria-label="Other active calls" className="space-y-1 text-brand-body">
+          {others.map((a, i) => (
+            <li key={a.call_id || `${a.task_id}-${i}`} className="flex items-start gap-2">
+              <span className="shrink-0">•</span>
+              <span>
+                {a.label}{a.phase === "waiting" ? `: waiting${a.reason ? ` (${a.reason})` : ""}${a.wait_s ? ` · about ${fmt(Math.max(0, a.wait_s - since(a.at)))} left` : ""}` : " · working"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {done.length > 0 && (
         <ul className="space-y-1">

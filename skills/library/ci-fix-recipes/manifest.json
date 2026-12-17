@@ -1,0 +1,3 @@
+{"id": "ci-fix-recipes", "name": "CI fix recipes", "mode": "internal", "kind": "internal", "version": 1,
+ "summary": "Known fixes for the most common CI failures (imports, unregistered routes, missing tables and columns, constraint errors, 401s, ports, JSON, Python 3.9 syntax). Matched against CI output and added to the developer's feedback, so the same error is not worked out again.",
+ "keywords": ["ci", "errors", "fix", "debug", "traceback", "internal"], "files": []}

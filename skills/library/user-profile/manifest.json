@@ -1,0 +1,46 @@
+{
+ "id": "user-profile",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Profile, change password, delete account",
+ "summary": "GET/PATCH /api/v1/me (email change with uniqueness check), POST /api/v1/me/password (current password required, ends other sessions), DELETE /api/v1/me (password confirmation); src/static/account.html.",
+ "keywords": [
+  "profile",
+  "account",
+  "settings",
+  "my account",
+  "change password",
+  "update email",
+  "delete account",
+  "preferences"
+ ],
+ "triggers": [
+  "\\bprofile\\b",
+  "\\b(my )?account settings\\b",
+  "\\bchange (my |the |their )?password\\b",
+  "\\bdelete (my |their )?account\\b",
+  "\\bedit (my |their )?(details|email)\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/profile.py",
+   "path": "src/routes/profile.py"
+  },
+  {
+   "template": "template/account.html",
+   "path": "src/static/account.html"
+  },
+  {
+   "template": "template/test_user_profile.py",
+   "path": "tests/test_user_profile.py"
+  }
+ ]
+}

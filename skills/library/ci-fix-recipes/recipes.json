@@ -1,0 +1,110 @@
+[
+  {
+    "pattern": "tests\\.test_auth_routes\\.AuthRoutesTest",
+    "fix": "tests/test_auth_routes.py is the skill library's acceptance test for sign-in (do not edit it). It requires: emails are case-insensitive (store lower-cased; sign up as ana@example.com, log in as ANA@example.com must work); signup answers 422 for an email without a valid user@domain.tld form and for a password shorter than 8 characters, 409 for an email already used, 201 with {\"user\": ...} without password_hash; login answers 200 with {\"token\"}; GET /api/v1/auth/me with that token answers 200; POST /api/v1/auth/logout answers 204 and deletes the session, after which /me answers 401; a wrong password and an unknown email get exactly the same 401 answer. A text primary key (user_id TEXT) gets no value from SQLite: generate it (uuid4().hex) on insert, never rely on lastrowid for it; store the salt with the hash (for example salt$hash) so login can verify it. If login answers 401 right after signup succeeded, the password round trip is broken: the order signup joins salt and hash (for example f\"{salt}${hash}\") must be the order login splits them (salt, hash = stored.split('$', 1)), and login must hash the given password with that same salt and compare it to that same hash."
+  },
+  {
+    "pattern": "ModuleNotFoundError: No module named '(?!src)",
+    "fix": "A package import failed: installs are disabled. Use the Python standard library only (json, sqlite3, http.server, urllib, hashlib, hmac, secrets, csv, datetime)."
+  },
+  {
+    "pattern": "ModuleNotFoundError: No module named 'src\\.",
+    "fix": "Import app code as `from src import db` / `from src.web import route, problem`; tests run from the repo root (python3 -m unittest discover -s tests -t .)."
+  },
+  {
+    "pattern": "ImportError: cannot import name '(route|problem|ROUTES)' from 'src.server'",
+    "fix": "route, problem and helpers live in src/web.py: `from src.web import route, problem`."
+  },
+  {
+    "pattern": "404.*(!=|not found)|AssertionError: 404 != 20[01]",
+    "fix": "Route not registered: put the endpoint in src/routes/<feature>.py with @route(\"METHOD\", \"/exact/path\") (path parameters as {name}); every module in src/routes/ is loaded automatically."
+  },
+  {
+    "pattern": "sqlite3\\.OperationalError: no such table",
+    "fix": "The table is missing: a table the schema lacks goes in a new src/migrations/NNN_<name>.sql (applied by migrate.migrate()); tests must set APP_DATA_DIR to a temp folder before make_server so a fresh database is migrated."
+  },
+  {
+    "pattern": "sqlite3\\.OperationalError: no such column: (\\w+)",
+    "fix": "A column name is wrong: use the exact names in the 'Tables' list of your task (src/schema.sql); map API camelCase names to snake_case columns in the SELECT (col AS \"apiName\")."
+  },
+  {
+    "pattern": "sqlite3\\.IntegrityError: NOT NULL constraint failed",
+    "fix": "A required column got no value: in tests create rows with src.fixtures.make(conn, table, **overrides) (it fills every NOT NULL column and parent rows); in handlers validate input with require(body, ...) first."
+  },
+  {
+    "pattern": "\\b\\w+_id\\s*=\\s*(self\\.)?(make|fixtures\\.make)\\(|(self\\.make|fixtures\\.make)\\([\\s\\S]*FOREIGN KEY constraint failed|FOREIGN KEY constraint failed[\\s\\S]*self\\.make\\(",
+    "fix": "make() returns the whole new row (a dict), not its id. Write `league = self.make('tbl_league')` and pass `league_id=league['league_id']` (the parent's primary-key column), or leave the foreign key out and make() creates the parent itself. Passing the dict as an id is what fails the FOREIGN KEY check. Check EVERY `x_id = self.make(...)` line in the test, not only the one in the traceback."
+  },
+  {
+    "pattern": "sqlite3\\.IntegrityError: FOREIGN KEY constraint failed",
+    "fix": "A referenced parent row does not exist: create it first (fixtures.make creates parents automatically) or return problem(422, ...) for an unknown id."
+  },
+  {
+    "pattern": "sqlite3\\.IntegrityError: CHECK constraint failed",
+    "fix": "A value breaks the column's CHECK rule (allowed values are in src/schema.sql); validate it in the handler and return problem(422, ...)."
+  },
+  {
+    "pattern": "sqlite3\\.IntegrityError: UNIQUE constraint failed",
+    "fix": "Duplicate value: return problem(409, \"Already exists\") in the handler; in tests use distinct values (fixtures.make numbers them)."
+  },
+  {
+    "pattern": "AssertionError: 401 != 200|401 != 20",
+    "fix": "The endpoint needs a bearer token: in tests use AppTestCase.token() and call(..., token=token); in handlers `user, denied = authorize(handler)` from src.auth."
+  },
+  {
+    "pattern": "ConnectionRefusedError|Address already in use|urlopen error",
+    "fix": "Never use a fixed port or a running app in tests: subclass tests.apptest.AppTestCase (server on port 0, temp database)."
+  },
+  {
+    "pattern": "TypeError: Object of type \\w+ is not JSON serializable",
+    "fix": "Return plain dict/list/str/int values: convert sqlite3.Row with dict(row) (or src.web.rows(cursor)) and datetimes with .isoformat()."
+  },
+  {
+    "pattern": "cannot unpack non-iterable|ValueError: (not enough|too many) values to unpack",
+    "fix": "Every handler must return (status, body), e.g. `return 200, {...}` or `return problem(404, \"Not found\")`."
+  },
+  {
+    "pattern": "has no test that names it|ac_coverage",
+    "fix": "Each acceptance criterion needs a test that names its id: put `# AC-00N` in the test body or `ac_00n` in the test name."
+  },
+  {
+    "pattern": "SyntaxError: f-string expression part cannot include a backslash",
+    "fix": "Python 3.9: move the backslash expression out of the f-string into a variable first."
+  },
+  {
+    "pattern": "unsupported operand type\\(s\\) for \\|",
+    "fix": "Python 3.9: write Optional[X] / Union[X, Y] from typing, not X | Y."
+  },
+  {
+    "pattern": "module 'src\\.static'|No module named 'src\\.static|No module named 'jsdom'|ModuleNotFoundError: No module named '(jsdom|selenium|playwright|pyppeteer)'",
+    "fix": "src/static holds browser files (HTML, JS, CSS), not Python modules, and there is no browser or jsdom in tests. Test front-end work by fetching the page or script over HTTP (status, body = self.call('GET', '/score.html')) and asserting what it must contain: the element ids, the fetch() URL it calls, the handler it attaches. Test the data it shows through the API endpoint it fetches."
+  },
+  {
+    "pattern": "AssertionError: 404 != 200",
+    "fix": "A route returns 404: check that no other file registers the same path (the later registration replaces the earlier one), that the path parameter names match the handler, and that the route module is imported."
+  },
+  {
+    "pattern": "sends an HTML page as a JSON string|too many values to unpack \\(expected 2\\)|test_pages_wired",
+    "fix": "A route returns exactly (status, body); a third value (headers) crashes the server with 500. Routes with a str body are sent as JSON. To send a web page from a route, write the response yourself and return (None, None): `handler._send(200, html.encode(\"utf-8\"), \"text/html; charset=utf-8\"); return None, None` (server.py skips sending when status is None). Or move the HTML to src/static/<name>.html and delete the route."
+  },
+  {
+    "pattern": "has no link to /",
+    "fix": "The home page (src/static/index.html, served at /) or src/static/nav.js must contain a link to every page in src/static except index.html, fallback.html and login.html, e.g. <a href=\"/leagues.html\">Leagues</a>. Add the missing ones the failure names. Pages added by skill packs (e.g. landing.html, home.html) count too: link them or delete the page with delete_file if it duplicates index.html."
+  },
+  {
+    "pattern": "test_one_request_from_the_page_through_the_api_to_the_database",
+    "fix": "The walking-skeleton tests still check the home page: src/static/index.html must keep <script src=\"/app.js\"></script> and an element with id=\"status\", and src/static/app.js must still fetch /api/status. Make index.html itself the home page: put the links to every page in it, around those elements. Do not redirect it to another page (window.location) - the tests read index.html."
+  },
+  {
+    "pattern": "TypeError: a bytes-like object is required, not 'str'",
+    "fix": "self.call returns the body as bytes when the response is not JSON (a web page sent as text/html). In that test compare bytes: self.assertIn(b\"Dashboard\", body), or decode first: body.decode(\"utf-8\"). Update the older test to match the page now being HTML; do not send the page as JSON again."
+  },
+  {
+    "pattern": "is a copy of \\S+\\.html",
+    "fix": "Two pages are identical, so a button from one to the other (e.g. \"Get Started\" on index.html pointing at /home.html) reloads the same page and looks dead. Delete the copy with delete_file (keep index.html, which the skeleton tests read) and point every link to the copy at a page with real content, e.g. Get Started -> /leagues.html (or /login.html when not signed in)."
+  },
+  {
+    "pattern": "AssertionError: b'href=\\\"/[^\\\"]+\\\"' not found",
+    "fix": "A link the page sets in JavaScript (btn.href = \"/login.html\") has only ONE href=\"...\" in the HTML: the default. A test reading the HTML can check the default href and that the script names the other target (assertIn(b'\"/login.html\"', html)), not two static href= attributes. Fix the test, keep the page's JavaScript."
+  }
+]

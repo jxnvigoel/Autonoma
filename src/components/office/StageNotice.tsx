@@ -2,12 +2,12 @@ import React, { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, PauseCircle, X } from "lucide-react";
 import { BudgetGuardStatus, JobKind, JobStatus, apiGetBudgetStatus, apiGetJob, apiRaiseBudget } from "../../lib/engine";
 
-const BUDGET_RE = /budget exhausted|budget reached|budget used up|raises? the budget|budget is raised/i;
+const BUDGET_RE = /budget exhausted|budget reached|budget used up|raises? the budget|budget is raised|budget accounting is unavailable/i;
 const n = (v: number) => v.toLocaleString("en-US");
 
 /** A practical new limit: well clear of what is already spent, in round numbers. */
 const suggestLimit = (g: BudgetGuardStatus) =>
-  Math.max(1_000_000, Math.ceil((g.spent_tokens * 3) / 500_000) * 500_000, g.budget_limit_tokens * 2);
+  Math.max(1_000_000, Math.ceil(((g.spent_tokens ?? 0) * 3) / 500_000) * 500_000, g.budget_limit_tokens * 2);
 
 const jobErrorText = (job: JobStatus): string => {
   if (job.status === "interrupted") {
@@ -23,7 +23,7 @@ const hintFor = (text: string): string | null => {
     return "Groq's free limit for this model is used up. Wait for it to reset, or run the agents on a local Ollama model.";
   }
   if (/GROQ_API_KEY|api key|cloud is disabled|GroqKeyMissing/i.test(text)) {
-    return "Add GROQ_API_KEY to the .env file, or run the agents on a local Ollama model.";
+    return "Add your Groq key in Settings > API keys, or run the agents on a local Ollama model.";
   }
   if (/did not finish within|too slow on this machine/i.test(text)) {
     return "The local model is too slow for this step on this computer. Close other apps, or install a smaller model.";
@@ -65,7 +65,7 @@ export const BudgetPausedBanner: React.FC<{
         .then((r) => {
           if (!alive) return;
           setGuard(r.guard);
-          if (r.guard.pause_100) {
+          if (r.guard.pause_100 && r.guard.status !== "unavailable") {
             setRaisedTo(null);
             setLimit((cur) => cur || String(suggestLimit(r.guard)));
           }
@@ -103,9 +103,24 @@ export const BudgetPausedBanner: React.FC<{
     );
   }
 
-  const tokensOver = guard.token_percent >= 100;
+  // Spend is unknown: raising the limit would not help, so explain the pause instead of offering it.
+  if (guard.status === "unavailable") {
+    return (
+      <div className={`${className} p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs space-y-1`} role="alert">
+        <div className="flex items-center gap-2 font-bold text-rose-700 dark:text-rose-300">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>Budget unknown: the agents are paused</span>
+        </div>
+        <p className="text-[11px] text-brand-body leading-relaxed">{guard.message}</p>
+      </div>
+    );
+  }
+
+  const spentTokens = guard.spent_tokens ?? 0;
+  const tokenPercent = guard.token_percent ?? 0;
+  const tokensOver = tokenPercent >= 100;
   const value = Number(limit.replace(/[,\s_]/g, ""));
-  const valid = Number.isFinite(value) && value > (tokensOver ? guard.spent_tokens : 0);
+  const valid = Number.isFinite(value) && value > (tokensOver ? spentTokens : 0);
 
   const raise = async () => {
     if (!valid || busy) return;
@@ -138,12 +153,12 @@ export const BudgetPausedBanner: React.FC<{
       <p className="text-[11px] text-brand-body leading-relaxed">
         {tokensOver ? (
           <>
-            This project has used <b>{n(guard.spent_tokens)}</b> of its <b>{n(guard.budget_limit_tokens)}</b> token budget (
-            {Math.round(guard.token_percent)}%).
+            This project has used <b>{n(spentTokens)}</b> of its <b>{n(guard.budget_limit_tokens)}</b> token budget (
+            {Math.round(tokenPercent)}%).
           </>
         ) : (
           <>
-            This project has spent <b>${guard.spent_cost_usd.toFixed(2)}</b> of its <b>${guard.budget_limit_usd}</b> budget.
+            This project has spent <b>${(guard.spent_cost_usd ?? 0).toFixed(2)}</b> of its <b>${guard.budget_limit_usd}</b> budget.
           </>
         )}{" "}
         No agent can run, and the buttons that start a stage will fail, until you raise the budget. A PRD plus architecture

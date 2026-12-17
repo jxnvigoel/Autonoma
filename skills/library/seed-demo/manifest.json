@@ -1,0 +1,40 @@
+{
+ "id": "seed-demo",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Demo data",
+ "summary": "src/seed_demo.py: python -m src.seed_demo [rows] fills every schema table with valid sample rows (parents first, CHECK constraints respected) for previews and demos.",
+ "keywords": [
+  "seed",
+  "seed data",
+  "demo data",
+  "sample data",
+  "test data",
+  "fixtures",
+  "populate",
+  "preview"
+ ],
+ "triggers": [
+  "\\bseed (data|the database)\\b",
+  "\\bdemo data\\b",
+  "\\bsample data\\b",
+  "\\bpopulate\\b"
+ ],
+ "resolver": "tables",
+ "requires": [
+  "fixtures-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/seed_demo.py",
+   "path": "src/seed_demo.py"
+  },
+  {
+   "template": "template/test_seed_demo.py",
+   "path": "tests/test_seed_demo.py"
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+{
+ "id": "admin-console",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Admin console (read-only data browser)",
+ "summary": "src/static/admin.html plus GET /api/v1/admin/tables (row counts) and /api/v1/admin/tables/{name} (paged rows, secrets hidden), admin role only.",
+ "keywords": [
+  "admin",
+  "admin panel",
+  "admin console",
+  "back office",
+  "data browser",
+  "moderation",
+  "manage data"
+ ],
+ "triggers": [
+  "\\badmin (panel|console|dashboard|page|area|interface)\\b",
+  "\\bback[- ]?office\\b"
+ ],
+ "resolver": "tables",
+ "requires": [
+  "auth-kit",
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/admin_console.py",
+   "path": "src/routes/admin_console.py"
+  },
+  {
+   "template": "template/admin.html",
+   "path": "src/static/admin.html"
+  },
+  {
+   "template": "template/test_admin_console.py",
+   "path": "tests/test_admin_console.py"
+  }
+ ]
+}

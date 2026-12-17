@@ -1,0 +1,50 @@
+{
+ "id": "auth-email-password",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Sign up, log in, log out, current user",
+ "summary": "POST /api/v1/auth/signup, /login, /logout and GET /api/v1/auth/me with validation, hashed passwords, bearer sessions, same 401 for unknown email and wrong password, plus tests.",
+ "keywords": [
+  "signup",
+  "sign up",
+  "register",
+  "registration",
+  "login",
+  "log in",
+  "sign in",
+  "logout",
+  "log out",
+  "account",
+  "authentication",
+  "session",
+  "me",
+  "current user"
+ ],
+ "triggers": [
+  "\\bsign[ -]?up\\b",
+  "\\bregist(er|ration)\\b",
+  "\\blog[ -]?in\\b",
+  "\\bsign[ -]?in\\b",
+  "\\blog[ -]?out\\b",
+  "\\bauthenticat"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/auth_routes.py",
+   "path": "src/routes/auth_routes.py"
+  },
+  {
+   "template": "template/test_auth_routes.py",
+   "path": "tests/test_auth_routes.py"
+  }
+ ],
+ "acceptance_tests": [
+  "tests/test_auth_routes.py"
+ ]
+}

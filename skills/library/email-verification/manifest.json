@@ -1,0 +1,42 @@
+{
+ "id": "email-verification",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Email verification",
+ "summary": "email_verification table; POST /api/v1/auth/verify-email/send (signed in; emails a one-time code to the outbox), POST /api/v1/auth/verify-email {token}; is_verified(user_id) helper to gate features.",
+ "keywords": [
+  "verify email",
+  "email verification",
+  "confirm email",
+  "activation",
+  "verified account",
+  "double opt-in"
+ ],
+ "triggers": [
+  "\\bverif(y|ied|ication) (the |their |an? )?e-?mail",
+  "\\bconfirm (the |their |an? )?e-?mail",
+  "\\baccount activation\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "mailer-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/email_verification.sql",
+   "path": "src/migrations/{{migration_no}}_email_verification.sql",
+   "migration": true
+  },
+  {
+   "template": "template/email_verification.py",
+   "path": "src/routes/email_verification.py"
+  },
+  {
+   "template": "template/test_email_verification.py",
+   "path": "tests/test_email_verification.py"
+  }
+ ]
+}

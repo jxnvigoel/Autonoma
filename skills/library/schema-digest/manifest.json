@@ -1,0 +1,1 @@
+{"id": "schema-digest", "name": "Schema digest", "mode": "internal", "kind": "internal", "version": 1, "summary": "The developer gets one line per table (name: columns) instead of the whole schema file: 5,000 characters become about 750.", "keywords": ["internal", "speed", "tokens"], "files": []}

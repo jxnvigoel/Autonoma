@@ -1,0 +1,4 @@
+{"id": "contract-endpoint", "name": "Endpoint from the API contract", "mode": "apply", "kind": "generator", "version": 1,
+ "summary": "Reads docs/openapi.yaml and the schema for each API id a story cites, maps every response field to a column or a parent's name, and writes src/routes/api_<n>_<path>.py with validation, auth, cursor/offset paging, filters, 404/401 problems, plus contract tests naming the story's ACs.",
+ "keywords": ["api", "endpoint", "rest", "list", "detail", "get", "create", "update", "delete", "crud", "pagination", "cursor", "openapi", "contract", "json"],
+ "requires": ["fixtures-kit"]}

@@ -1,0 +1,68 @@
+{
+ "id": "ai-chatbot",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "AI chatbot",
+ "summary": "src/static/chat.html chat page with saved conversations; /api/v1/chat endpoints; src/chatbot_llm.py calls any OpenAI-compatible model from the server (key in CHATBOT_API_KEY, never in the browser); daily message limits; src/chatbot_context.py is where the app's own instructions and data go. Tests use a fake model.",
+ "keywords": [
+  "chatbot",
+  "ai chatbot",
+  "ai assistant",
+  "virtual assistant",
+  "chat assistant",
+  "ask ai",
+  "llm",
+  "gpt",
+  "language model",
+  "conversation",
+  "openrouter",
+  "openai"
+ ],
+ "triggers": [
+  "\\bchat[- ]?bots?\\b",
+  "\\b(ai|virtual|smart|llm)[- ](powered )?(chat|assistant|helper|agent)\\b",
+  "\\bchat assistant\\b",
+  "\\bask (the |an? )?(ai|assistant|bot)\\b",
+  "\\b(chat|talk) (with|to) (the |an? )?(ai|assistant|bot)\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "auth-email-password",
+  "login-page",
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": false,
+ "files": [
+  {
+   "template": "template/chatbot.sql",
+   "path": "src/migrations/{{migration_no}}_chatbot.sql",
+   "migration": true
+  },
+  {
+   "template": "template/chatbot_llm.py",
+   "path": "src/chatbot_llm.py"
+  },
+  {
+   "template": "template/chatbot_context.py",
+   "path": "src/chatbot_context.py"
+  },
+  {
+   "template": "template/chatbot.py",
+   "path": "src/routes/chatbot.py"
+  },
+  {
+   "template": "template/chat.html",
+   "path": "src/static/chat.html"
+  },
+  {
+   "template": "template/test_chatbot.py",
+   "path": "tests/test_chatbot.py"
+  }
+ ],
+ "acceptance_tests": [
+  "tests/test_chatbot.py"
+ ]
+}

@@ -1,0 +1,38 @@
+{
+ "id": "landing-page",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Landing page",
+ "summary": "src/static/landing.html: hero, value points, how-it-works, call to action and footer, responsive and dark-mode aware, using the UI kit.",
+ "keywords": [
+  "landing page",
+  "home page",
+  "marketing page",
+  "hero",
+  "homepage",
+  "welcome page"
+ ],
+ "triggers": [
+  "\\blanding page\\b",
+  "\\bmarketing (page|site)\\b",
+  "\\bhome ?page\\b",
+  "\\bwelcome page\\b"
+ ],
+ "requires": [
+  "ui-kit",
+  "test-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/landing.html",
+   "path": "src/static/landing.html"
+  },
+  {
+   "template": "template/test_landing_page.py",
+   "path": "tests/test_landing_page.py"
+  }
+ ]
+}

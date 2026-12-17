@@ -1,0 +1,44 @@
+{
+ "id": "comments",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Comments on any item",
+ "summary": "comment table keyed by (entity, entity_id); GET /api/v1/comments?entity=&entityId= (paged, oldest first), POST (signed in, 1-2000 chars), DELETE /api/v1/comments/{id} (author or admin).",
+ "keywords": [
+  "comments",
+  "comment",
+  "discussion",
+  "replies",
+  "reviews",
+  "notes",
+  "feedback on item",
+  "thread"
+ ],
+ "triggers": [
+  "\\bcomments?\\b",
+  "\\bdiscussion\\b",
+  "\\breplies\\b",
+  "\\bleave a (note|review)\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "test-kit"
+ ],
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/comments.sql",
+   "path": "src/migrations/{{migration_no}}_comments.sql",
+   "migration": true
+  },
+  {
+   "template": "template/comments.py",
+   "path": "src/routes/comments.py"
+  },
+  {
+   "template": "template/test_comments.py",
+   "path": "tests/test_comments.py"
+  }
+ ]
+}

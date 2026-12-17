@@ -15,6 +15,7 @@ import os
 import re
 import time
 import shlex
+import signal
 import fnmatch
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
@@ -167,6 +168,30 @@ def compact_output(output: str, exit_code: int, max_context: int = 20) -> Dict[s
     return summary
 
 
+# The agent runtime shortens old file contents in the history to "<N chars>". A model that copies that marker back
+# would write a file whose whole content is the marker.
+_DB_MOCK_RE = re.compile(r"mock_conn|mock_cursor|execute\.side_effect|fetchone\.side_effect|"
+                         r"patch\(\s*['\"]src\.(?:db|routes\.\w+\.db)(?:\.connect)?['\"]")
+_PLACEHOLDER_RE = re.compile(r"^\s*<\d+ chars>\s*$")
+
+
+def _refuse_placeholder(text: Any) -> None:
+    if isinstance(text, str) and _PLACEHOLDER_RE.match(text):
+        raise SandboxError(f"'{text.strip()}' is a placeholder for text shortened in your history, not file content: "
+                           "send the full content of the file")
+
+
+TEST_TIMEOUT_S = 120
+
+
+def _signal_group(proc: "subprocess.Popen", sig: int) -> None:
+    """Signals the command and everything it started (it runs in its own session)."""
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 class Sandbox:
     def __init__(self, root: str, role: str, allowlist: Optional[Dict[str, str]] = None,
                  log_dir: Optional[str] = None, network_allowed: bool = False,
@@ -254,17 +279,40 @@ class Sandbox:
                 continue
         return {"hits": hits, "truncated": False}
 
+    def _refuse_database_mocks(self, rel: str, text: str) -> None:
+        """With the test harness present, a test may not replace the database with mocks: canned query results
+        break whenever the code queries differently, and such tests kept a story failing round after round."""
+        if not (rel.startswith("tests/test_") and rel.endswith(".py")):
+            return
+        if not os.path.isfile(os.path.join(self.root, "tests", "apptest.py")):
+            return
+        if _DB_MOCK_RE.search(text):
+            raise SandboxError(
+                "tests may not mock the database here. Use the harness: from tests.apptest import AppTestCase; "
+                "class T(AppTestCase); rows via self.make(table, **values) (parents are created for you); "
+                "token = self.token(); status, body = self.call('GET', path, token=token); assert on status and body.")
+
     def write_file(self, path: str, content: str) -> Dict[str, Any]:
         p = self.resolve(path)
         self._check_write(p)
+        _refuse_placeholder(content)
+        text = content if isinstance(content, str) else str(content)
+        self._refuse_database_mocks(self.relpath(p), text)
+        if os.path.isfile(p):
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                if f.read() == text:
+                    return {"path": self.relpath(p), "bytes": len(text.encode("utf-8")), "unchanged": True,
+                            "note": "identical to the file as it is: nothing changed. Write the new content."}
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w", encoding="utf-8") as f:
-            f.write(content if isinstance(content, str) else str(content))
+            f.write(text)
         return {"path": self.relpath(p), "bytes": os.path.getsize(p)}
 
     def edit_file(self, path: str, old: str, new: str) -> Dict[str, Any]:
         p = self.resolve(path)
         self._check_write(p)
+        _refuse_placeholder(new)
+        _refuse_placeholder(old)
         if not os.path.isfile(p):
             raise SandboxError(f"file not found: {path}")
         with open(p, "r", encoding="utf-8") as f:
@@ -272,9 +320,19 @@ class Sandbox:
         count = text.count(old) if old else 0
         if count != 1:
             raise SandboxError(f"edit needs exactly one match of 'old'; found {count}")
+        self._refuse_database_mocks(self.relpath(p), text.replace(old, new, 1))
         with open(p, "w", encoding="utf-8") as f:
             f.write(text.replace(old, new, 1))
         return {"path": self.relpath(p), "replaced": 1}
+
+    def delete_file(self, path: str) -> Dict[str, Any]:
+        """Removes a file inside the write scope (a duplicate or obsolete module)."""
+        p = self.resolve(path)
+        self._check_write(p)
+        if not os.path.isfile(p):
+            raise SandboxError(f"file not found: {path}")
+        os.remove(p)
+        return {"path": self.relpath(p), "deleted": True}
 
     # ------------------------------------------------------------- commands
 
@@ -291,14 +349,32 @@ class Sandbox:
         os.makedirs(self.home_dir, exist_ok=True)
         log_path = os.path.join(self.log_dir, f"{command_id}-{int(time.time() * 1000)}.log")
         t0 = time.time()
+        # The suite takes seconds; a test that waits on an endless stream or a blocking read would hold the whole
+        # build for timeout_s. Tests get a shorter limit, and on timeout Python prints where every thread is stuck.
+        limit = min(self.timeout_s, TEST_TIMEOUT_S) if command_id == "test" else self.timeout_s
+        env = scrubbed_env(self.home_dir, self.network_allowed)
+        env["PYTHONFAULTHANDLER"] = "1"
         try:
-            proc = subprocess.run(argv, cwd=self.root, env=scrubbed_env(self.home_dir, self.network_allowed),
-                                  capture_output=True, text=True, timeout=self.timeout_s)
-            output, code = (proc.stdout or "") + (proc.stderr or ""), proc.returncode
-        except subprocess.TimeoutExpired as e:
-            output = ((e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or ""))
-            output += f"\nTIMEOUT after {self.timeout_s}s"
-            code = 124
+            proc = subprocess.Popen(argv, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, start_new_session=True)
+            try:
+                out, err = proc.communicate(timeout=limit)
+                output, code = (out or "") + (err or ""), proc.returncode
+            except subprocess.TimeoutExpired:
+                _signal_group(proc, signal.SIGABRT)  # faulthandler dumps every thread's stack
+                try:
+                    out, err = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    _signal_group(proc, signal.SIGKILL)
+                    out, err = proc.communicate()
+                _signal_group(proc, signal.SIGKILL)  # a server thread or child left behind
+                output = (out or "") + (err or "")
+                stuck = re.findall(r'File "([^"]*tests/[^"]+)", line (\d+)', output)
+                where = f" Stuck at {stuck[-1][0].split('/tests/')[-1]}:{stuck[-1][1]} (tests/)." if stuck else ""
+                output += (f"\nTIMEOUT after {limit}s: a test never finished (an endless stream, a blocking read or "
+                           f"a server that was never shut down).{where} Make the test end on its own: read one "
+                           f"event and close, or test the generator directly.")
+                code = 124
         except FileNotFoundError as e:
             output, code = f"program not found: {e}", 127
         duration_ms = int((time.time() - t0) * 1000)
@@ -329,6 +405,8 @@ class Sandbox:
                 return True, self.write_file(args.get("path", ""), args.get("content", ""))
             if name == "edit_file":
                 return True, self.edit_file(args.get("path", ""), args.get("old", ""), args.get("new", ""))
+            if name == "delete_file":
+                return True, self.delete_file(args.get("path", ""))
             if name in ("run", "run_tests"):
                 cid = args.get("command") or args.get("command_id") or ("test" if name == "run_tests" else "")
                 return True, self.run(cid)

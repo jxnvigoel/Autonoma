@@ -25,10 +25,12 @@ try:
     from sandbox import Sandbox
     import workspace
     import events
+    from task_fit import fit_task
 except ImportError:
     from engine.llm_client import default_llm_client, BudgetExhaustedError
     from engine.sandbox import Sandbox
     from engine import workspace, events
+    from engine.task_fit import fit_task
 
 logger = logging.getLogger("autonoma-engine.agent_runtime")
 
@@ -43,21 +45,24 @@ KEEP_FULL_TOOL_RESULTS = 8
 # the long one was about 1,400 tokens of every developer model call.
 BUILD_RULE_ROLES = {"backend", "frontend", "fullstack", "engineer", "devops", "qa", "performance", "perf-qa",
                     "tech-lead"}
-FILE_TOOLS = ("read_file", "write_file", "edit_file")
+FILE_TOOLS = ("read_file", "write_file", "edit_file", "delete_file")
 # Only the latest tool calls, replies and protocol errors are re-sent; older tool calls become one summary line,
 # and files are shown once, current, in WORKING FILES. Re-sending every past reply (with the code it wrote) and
 # dropping old file contents made developers re-read the same file a dozen times in one run.
 RECENT_TOOL_ENTRIES = 10
 RECENT_REPLIES = 2
 RECENT_ERRORS = 2
-WORKING_FILE_BUDGET = {6000: 12000, 2500: 9000, 1200: 7000, 600: 5000, 300: 3000}  # characters, by fit level
+WORKING_FILE_BUDGET = {12000: 40000, 6000: 12000, 2500: 9000, 1200: 7000, 600: 5000, 300: 3000}  # characters, by fit level
+# The first fit level only fits a provider without a small request cap (OpenRouter): the developer then sees
+# the files it read instead of re-reading them every round. Groq's free plan (about 8,000 tokens) skips it.
 # The task is shortened last (a review's task carries the whole diff; a 20,000-character diff made every request
 # too large for Groq's free plan, HTTP 413, and the review never ran).
 TASK_BUDGET = {6000: 60000, 2500: 16000, 1200: 10000, 600: 7000, 300: 4500}
 # A developer that changes no file for this many rounds is told so; at the second number the attempt ends, instead of
 # reading until the token cap (one attempt used 19 rounds and 84,000 tokens, 13 of them re-reading shown files).
-NO_CHANGE_WARN_ROUNDS = 4
-NO_CHANGE_STOP_ROUNDS = 6
+NO_CHANGE_WARN_ROUNDS = 3
+REPEAT_READ_NUDGE = 2  # unchanged files read again (in rounds without a write) before the agent is told to write
+NO_CHANGE_STOP_ROUNDS = 10  # some models read ~6 files before their first write (Qwen3 Coder)
 MAX_DONE_PUSHBACKS = 2  # times a developer's untested "done" is sent back before CI gets the final say
 
 TOOL_DEFS: Dict[str, str] = {
@@ -66,6 +71,7 @@ TOOL_DEFS: Dict[str, str] = {
     "search": '{"regex": "def create_", "glob": "**/*.py"}  search file contents',
     "write_file": '{"path": "src/app.py", "content": "..."}  create or replace a file',
     "edit_file": '{"path": "src/app.py", "old": "exact text", "new": "replacement"}  replace one exact, unique match',
+    "delete_file": '{"path": "src/routes/old_copy.py"}  delete a file (a duplicate or obsolete module)',
     "run": '{"command": "lint"}  run an approved command id (see APPROVED COMMANDS)',
     "run_tests": '{"command": "test"}  run the test suite; returns a compact summary, full log saved',
     "git_status": '{}  changed files on your branch',
@@ -74,7 +80,7 @@ TOOL_DEFS: Dict[str, str] = {
 }
 
 ROLE_TOOLS: Dict[str, List[str]] = {
-    "dev": ["read_file", "list_files", "search", "write_file", "edit_file", "run", "run_tests",
+    "dev": ["read_file", "list_files", "search", "write_file", "edit_file", "delete_file", "run", "run_tests",
             "git_status", "git_diff", "check_package"],
     "tech-lead": ["read_file", "list_files", "search", "git_diff"],
     "qa": ["read_file", "list_files", "search", "write_file", "edit_file", "run_tests", "run"],
@@ -177,7 +183,7 @@ _BUILTIN_TOOL_NAMES = {"open_file": "read_file", "print_tree": "list_files", "li
 MAX_INVALID_REPLIES = 3  # protocol mistakes in a row before a run ends (each one is answered with the rules)
 # Prompt sizes tried, largest first, to fit a provider's per-request limit:
 # (tool results kept in full, characters per tool result, characters per earlier reply, characters of context)
-_FIT_LEVELS = [(8, 6000, 1500, 16000), (4, 2500, 800, 9000), (2, 1200, 400, 6000), (1, 600, 250, 4000),
+_FIT_LEVELS = [(12, 12000, 3000, 30000), (8, 6000, 1500, 16000), (4, 2500, 800, 9000), (2, 1200, 400, 6000), (1, 600, 250, 4000),
                (0, 300, 150, 2500)]
 _MIN_ANSWER_TOKENS = 1500
 
@@ -322,7 +328,7 @@ class AgentRunner:
         Returns the push-back message, or "" when the claim is backed by a tool result."""
         if final.get("status") != "done" or self.role not in DEV_ROLES or "run_tests" not in self.allowed_tools:
             return ""
-        last_write = max((i for i, e in enumerate(tool_log) if e["name"] in ("write_file", "edit_file") and e["ok"]),
+        last_write = max((i for i, e in enumerate(tool_log) if e["name"] in ("write_file", "edit_file", "delete_file") and e["ok"]),
                          default=-1)
         if last_write < 0:
             return ""  # nothing written: the orchestrator already rejects a run that committed no changes
@@ -338,6 +344,25 @@ class AgentRunner:
                     "(write tests in tests/ if there are none), and only then send the final envelope.")
         return ("You said done, but your last run_tests failed. Read its output above, fix the code or tests, "
                 "run run_tests again, and send the final envelope only when it passes.")
+
+    def _normalize_read_args(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Maps line_start/start_line (and the end variants) to start/end, and drops a range that covers the whole
+        file, so a whole-file read written as 1..400 counts as one (it was treated as partial and re-read)."""
+        args = dict(args or {})
+        for a, b in (("line_start", "start"), ("start_line", "start"), ("line_end", "end"), ("end_line", "end")):
+            if a in args:
+                args.setdefault(b, args.pop(a))
+        text = self._disk_text(args.get("path", ""))
+        if text is not None and ("start" in args or "end" in args):
+            try:
+                start = int(args.get("start") or 1)
+                end = int(args.get("end") or 10 ** 9)
+            except (TypeError, ValueError):
+                return args
+            if start <= 1 and end >= len(text.splitlines()):
+                args.pop("start", None)
+                args.pop("end", None)
+        return args
 
     def _norm_path(self, path: str) -> str:
         try:
@@ -450,7 +475,7 @@ class AgentRunner:
         to that write's result), then the test command runs once. Saves the rounds a developer spends calling
         run_tests, and shows a broken file at once. Returns the test run's entry, or None.
         """
-        changed = [e for e in entries if e["name"] in ("write_file", "edit_file") and e["ok"]]
+        changed = [e for e in entries if e["name"] in ("write_file", "edit_file", "delete_file") and e["ok"]]
         if not changed:
             return None
         for e in changed:
@@ -546,8 +571,7 @@ class AgentRunner:
                     rendered.append(f"PROTOCOL ERROR: {t['text']}")
             ctx = context if len(context) <= ctx_cap else context[:ctx_cap] + "\n(context shortened; ask with need_context)"
             task_cap = TASK_BUDGET.get(body_cap, 60000)
-            task_text = task if len(task) <= task_cap else (
-                task[:task_cap] + "\n…(shortened to fit the model's request limit; read the files with read_file)")
+            task_text = fit_task(task, task_cap)
             branch = self._branch_files()
             return (f"# CONTEXT (cited items only)\n{ctx}\n\n# TASK\n{task_text}\n\n"
                     + (f"# BRANCH FILES\n{branch}\n\n" if branch else "")
@@ -557,6 +581,8 @@ class AgentRunner:
                     + f"\n\nRound {round_no} of {self.max_rounds}. Reply with one JSON object.")
 
         invalid_replies = 0
+        reads_seen: Dict[Any, str] = {}  # (path, start, end) or list args -> what it returned, to spot re-reads
+        repeat_reads = 0
         rounds_without_change = 0
         fit_floor = 0
         for round_no in range(1, self.max_rounds + 1):
@@ -579,8 +605,14 @@ class AgentRunner:
                 raise
             except Exception as e:
                 if ("413" in str(e) or "too large" in str(e).lower()) and fit_floor < len(_FIT_LEVELS) - 1:
-                    # The provider counted more tokens than estimated: send this round again, smaller.
-                    fit_floor += 1
+                    # The provider counted more tokens than estimated: send this round again, smaller
+                    # (skipping fit levels that would render the same prompt).
+                    failed_len = len(prompt)
+                    while fit_floor < len(_FIT_LEVELS) - 1:
+                        fit_floor += 1
+                        k, b, r, c = _FIT_LEVELS[fit_floor]
+                        if len(render(round_no, min(k, KEEP_FULL_TOOL_RESULTS), b, r, c)) < failed_len:
+                            break
                     self.emit("protocol.normalized", data={"notes": [f"request too large; retrying smaller (level {fit_floor})"]})
                     continue
                 result.error = f"model call failed: {e}"
@@ -626,16 +658,33 @@ class AgentRunner:
                 break
 
             reply_entries = []
+            repeats: List[str] = []
             for call in obj["tool_calls"]:
                 args = call.get("input", {}) or {}
                 entry = None
                 if call["name"] == "read_file":
+                    args = self._normalize_read_args(args)
                     path = self._norm_path(args.get("path", ""))
-                    if path in shown_whole and self._disk_text(path) == shown_whole[path]:
+                    disk = self._disk_text(path)
+                    key = (path, args.get("start"), args.get("end"))
+                    if path in shown_whole and disk == shown_whole[path]:
                         # Already in the prompt, unchanged: say so instead of sending the file a second time.
                         entry = {"name": "read_file", "input": args, "ok": True,
                                  "result": {"path": path, "unchanged": True,
                                             "note": "Unchanged and already shown in WORKING FILES; use that copy."}}
+                        repeats.append(path)
+                    elif disk is not None and reads_seen.get(key) == disk:
+                        repeats.append(path)  # read again unchanged (it had dropped out of the prompt): send it
+                    if disk is not None:
+                        reads_seen[key] = disk
+                elif call["name"] == "list_files" and self.role in DEV_ROLES:
+                    key = ("list", json.dumps(args, sort_keys=True))
+                    listing = self._branch_files(cap=10 ** 6)
+                    if reads_seen.get(key) == listing:
+                        entry = {"name": "list_files", "input": args, "ok": True,
+                                 "result": {"unchanged": True, "note": "Same files as before: see BRANCH FILES."}}
+                        repeats.append("the file list")
+                    reads_seen[key] = listing
                 if entry is None:
                     entry = self._execute_tool(call["name"], args)
                 reply_entries.append(entry)
@@ -652,8 +701,17 @@ class AgentRunner:
                 self.emit("tool.call", data={"tool": auto["name"], "ok": auto["ok"], "input": auto["input"]})
 
             if self.role in DEV_ROLES:
-                changed = any(e["name"] in ("write_file", "edit_file") and e["ok"] for e in reply_entries)
+                changed = any(e["name"] in ("write_file", "edit_file", "delete_file") and e["ok"] for e in reply_entries)
                 rounds_without_change = 0 if changed else rounds_without_change + 1
+                repeat_reads = 0 if changed else repeat_reads + len(repeats)
+                if repeats and not changed and repeat_reads >= REPEAT_READ_NUDGE:
+                    # Re-reading unchanged files is how runs used to end with nothing written: say so at once.
+                    transcript.append({"kind": "error", "text": (
+                        f"You re-read {', '.join(sorted(set(repeats)))} without changing anything; nothing in it "
+                        f"has changed. Stop reading. Your next reply must write the change with write_file "
+                        f"(a new file) or edit_file, using the content in WORKING FILES.")})
+                    self.emit("protocol.normalized", data={"notes": [f"re-read nudge ({repeat_reads})"]})
+                    repeat_reads = 0
                 if rounds_without_change >= NO_CHANGE_STOP_ROUNDS:
                     result.error = f"no file changed in {rounds_without_change} rounds"
                     result.envelope = {"status": "blocked", "handoff_note": result.error}

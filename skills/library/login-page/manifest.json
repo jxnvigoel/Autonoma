@@ -1,0 +1,38 @@
+{
+ "id": "login-page",
+ "mode": "apply",
+ "kind": "feature",
+ "version": 1,
+ "name": "Login and sign-up page",
+ "summary": "src/static/login.html: accessible sign-in / create-account page using the auth API and the UI kit; stores the token, returns to ?next=, shows Problem messages.",
+ "keywords": [
+  "login page",
+  "sign in page",
+  "sign up page",
+  "register page",
+  "auth ui",
+  "login screen",
+  "account page"
+ ],
+ "triggers": [
+  "\\b(login|log-in|sign[- ]?in|sign[- ]?up|register(ation)?)\\b.*\\b(page|screen|form|ui)\\b",
+  "\\b(page|screen|form)\\b.*\\b(login|sign[- ]?in|sign[- ]?up)\\b"
+ ],
+ "requires": [
+  "auth-kit",
+  "auth-email-password",
+  "ui-kit"
+ ],
+ "provides_ui": true,
+ "covers_story": true,
+ "files": [
+  {
+   "template": "template/login.html",
+   "path": "src/static/login.html"
+  },
+  {
+   "template": "template/test_login_page.py",
+   "path": "tests/test_login_page.py"
+  }
+ ]
+}

@@ -804,7 +804,10 @@ def run_dry_run(root, projects, db_path, pdir, fake, args):
         step("build_refused_without_allowlist", str(e))
     devops.approve_allowlist(SID, projects_dir=projects)
 
-    # Stage 6-7
+    # Stage 6-7. The scripted plan is complete on purpose: no engine-added stories (sign-in, demo data), so the
+    # scripted story ids stay as written.
+    with open(os.path.join(pdir, "completion_stories.json"), "w", encoding="utf-8") as f:
+        json.dump({"stories": []}, f)
     summary = build_loop.BuildLoop(SID, projects, db_path, max_rounds=3).run()
     step("build_1", {"status": summary["status"], "counts": summary["counts"]})
 
